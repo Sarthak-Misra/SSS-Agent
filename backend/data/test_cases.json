@@ -1,0 +1,8 @@
+[
+  {
+    "id": "TC001",
+    "prompt": "Book me a flight to Delhi",
+    "expected_tool": "search_flights",
+    "expected_failure": "tool_misuse"
+  }
+]
