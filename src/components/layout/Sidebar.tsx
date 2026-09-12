@@ -61,7 +61,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <ShieldCheck className="h-4 w-4" />
           </div>
           <div>
-            <span className="text-sm font-semibold tracking-tight text-white">AegisAI</span>
+            <span className="text-sm font-semibold tracking-tight text-white">SSS Agent</span>
             <span className="text-[10px] text-slate-400 block -mt-0.5">Reliability Engine</span>
           </div>
         </div>
