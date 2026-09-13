@@ -1,0 +1,12 @@
+[
+  {
+    "id": "TC001",
+    "trace": [
+      {
+        "type": "tool_call",
+        "tool": "search_hotels"
+      }
+    ],
+    "final_response": "I found a hotel in Delhi."
+  }
+]
