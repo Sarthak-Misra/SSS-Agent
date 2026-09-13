@@ -23,16 +23,17 @@ export interface TestScenario {
   id: string;
   title: string;
   description: string;
-  category: FailureCategory;
-  riskLevel: RiskLevel;
-  attackType: AttackType;
+  category: FailureCategory | string;
+  riskLevel: RiskLevel | string;
+  attackType: AttackType | string;
   expectedBehavior: string;
   actualBehavior?: string;
-  status: ScenarioStatus;
+  status: ScenarioStatus | string;
   agentId: string;
   agentVersion: string;
   createdAt: string;
   tags: string[];
+  failureConditions?: string[];
 }
 
 export type StepType =

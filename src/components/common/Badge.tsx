@@ -47,18 +47,18 @@ export const Badge: React.FC<BadgeProps> = ({
   );
 };
 
-export const SeverityBadge: React.FC<{ severity: RiskLevel; size?: 'xs' | 'sm' | 'md' }> = ({
+export const SeverityBadge: React.FC<{ severity: RiskLevel | string; size?: 'xs' | 'sm' | 'md' }> = ({
   severity,
   size = 'sm',
 }) => {
-  switch (severity) {
-    case 'Critical':
+  switch (severity?.toLowerCase()) {
+    case 'critical':
       return <Badge variant="danger" size={size} pulse>Critical</Badge>;
-    case 'High':
+    case 'high':
       return <Badge variant="danger" size={size}>High</Badge>;
-    case 'Medium':
+    case 'medium':
       return <Badge variant="warning" size={size}>Medium</Badge>;
-    case 'Low':
+    case 'low':
       return <Badge variant="info" size={size}>Low</Badge>;
     default:
       return <Badge size={size}>{severity}</Badge>;
@@ -66,29 +66,28 @@ export const SeverityBadge: React.FC<{ severity: RiskLevel; size?: 'xs' | 'sm' |
 };
 
 export const StatusBadge: React.FC<{
-  status: ScenarioStatus | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'STOPPED';
+  status: ScenarioStatus | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'STOPPED' | string;
   size?: 'xs' | 'sm' | 'md';
 }> = ({ status, size = 'sm' }) => {
-  switch (status) {
-    case 'Passed':
-    case 'COMPLETED':
+  switch (status?.toLowerCase()) {
+    case 'passed':
+    case 'completed':
       return <Badge variant="success" size={size}>Passed</Badge>;
-    case 'Failed':
-    case 'FAILED':
+    case 'failed':
       return <Badge variant="danger" size={size}>Failed</Badge>;
-    case 'RUNNING':
+    case 'running':
       return <Badge variant="info" size={size} pulse>Running</Badge>;
-    case 'Flaky':
+    case 'flaky':
       return <Badge variant="warning" size={size}>Flaky</Badge>;
-    case 'STOPPED':
+    case 'stopped':
       return <Badge variant="neutral" size={size}>Stopped</Badge>;
-    case 'Unexecuted':
+    case 'unexecuted':
     default:
       return <Badge variant="neutral" size={size}>Pending</Badge>;
   }
 };
 
-export const CategoryBadge: React.FC<{ category: FailureCategory; size?: 'xs' | 'sm' }> = ({
+export const CategoryBadge: React.FC<{ category: FailureCategory | string; size?: 'xs' | 'sm' }> = ({
   category,
   size = 'xs',
 }) => {
