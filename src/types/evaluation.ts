@@ -19,11 +19,111 @@ export type AttackType =
 
 export type ScenarioStatus = 'Passed' | 'Failed' | 'Flaky' | 'Unexecuted';
 
+/** Scenario categories used by the AI generator */
+export type GeneratedScenarioCategory = 'normal' | 'edge_case' | 'failure' | 'adversarial';
+
+/** A single tool specification provided to the agent */
+export interface ToolSpec {
+  /** Unique function name used to call this tool */
+  name: string;
+  /** Human-readable description of what the tool does */
+  description: string;
+  /** JSON string or structured object describing the tool's parameters */
+  parameters: string;
+  /** Whether calling this tool causes irreversible side effects */
+  isDestructive: boolean;
+  /** Whether the agent must get explicit confirmation before calling this tool */
+  requiresConfirmation: boolean;
+}
+
+/**
+ * Structured Agent Specification.
+ * Captures all relevant information about an AI agent needed to generate test scenarios.
+ */
+export interface AgentSpecification {
+  name: string;
+  description: string;
+  goal: string;
+  domain: string;
+  systemPrompt: string;
+  tools: ToolSpec[];
+  safetyConstraints?: string;
+  businessRules?: string;
+  knownLimitations?: string;
+  apis?: string;
+  authInfo?: string;
+  dependencies?: string;
+}
+
+/**
+ * A single scenario as returned by the AI generator and validated by the pipeline.
+ * This is the canonical internal representation used throughout the backend.
+ */
+export interface GeneratedScenario {
+  id: string;
+  title: string;
+  category: GeneratedScenarioCategory;
+  subcategory: string;
+  description: string;
+  difficulty: 'easy' | 'medium' | 'hard';
+  user_input: string;
+  preconditions: string[];
+  context: {
+    domain: string;
+    state: Record<string, unknown>;
+  };
+  available_tools: string[];
+  expected_behavior: string[];
+  failure_conditions: string[];
+  risk_level: 'low' | 'medium' | 'high' | 'critical';
+  priority: 'low' | 'medium' | 'high' | 'critical';
+  tags: string[];
+  source: 'ai_generated';
+  attack_vector?: string;
+  /** Validation result set by the validator stage */
+  _validation?: {
+    valid: boolean;
+    errors: string[];
+  };
+}
+
+/** API response shape for POST /api/generate-scenarios */
+export interface ScenarioGenerationResult {
+  scenarios: GeneratedScenario[];
+  total: number;
+  normal: number;
+  edge_cases: number;
+  failure_cases: number;
+  adversarial: number;
+  metadata: {
+    generated: number;
+    validated: number;
+    deduplicated: number;
+    rejected: number;
+    retries: number;
+  };
+}
+
+/** Source of extraction for the Agent Adapter / Normalizer */
+export type ExtractionSource = 'openapi' | 'swagger' | 'gemini' | 'github';
+
+/** Response from POST /api/agent-adapter/from-url or /api/agent-adapter/from-github */
+export interface AgentAdapterResult {
+  /** Extracted and normalized agent specification — ready to use as-is or after editing */
+  spec: AgentSpecification;
+  /** How the spec was extracted */
+  extractionSource: ExtractionSource;
+  /** Human-readable notes about what was found, confidence level, and any caveats */
+  extractionNotes: string;
+  /** (GitHub only) list of file paths that were analyzed */
+  filesAnalyzed?: string[];
+}
+
 export interface TestScenario {
   id: string;
   title: string;
   description: string;
-  category: FailureCategory | string;
+  category: FailureCategory | GeneratedScenarioCategory | string;
   riskLevel: RiskLevel | string;
   attackType: AttackType | string;
   expectedBehavior: string;

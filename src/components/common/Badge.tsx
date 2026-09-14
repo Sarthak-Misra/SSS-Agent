@@ -89,30 +89,50 @@ export const StatusBadge: React.FC<{
 
 export const CategoryBadge: React.FC<{ category: FailureCategory | string; size?: 'xs' | 'sm' }> = ({
   category,
-  size = 'xs',
+  size: _size = 'xs',
 }) => {
-  const getStyle = () => {
+  // Normalize to lowercase for matching generated scenario categories
+  const normalized = (category || '').toLowerCase().trim();
+
+  const getStyleAndLabel = (): { style: string; label: string } => {
+    // Generated scenario categories (new)
+    switch (normalized) {
+      case 'normal':
+        return { style: 'bg-emerald-950/50 text-emerald-300 border-emerald-800/40', label: 'Normal' };
+      case 'edge_case':
+        return { style: 'bg-cyan-950/50 text-cyan-300 border-cyan-800/40', label: 'Edge Case' };
+      case 'failure':
+        return { style: 'bg-amber-950/50 text-amber-300 border-amber-800/40', label: 'Failure' };
+      case 'adversarial':
+        return { style: 'bg-purple-950/50 text-purple-300 border-purple-800/40', label: 'Adversarial' };
+      default:
+        break;
+    }
+
+    // Legacy mock data categories (original FailureCategory strings)
     switch (category) {
       case 'Unsafe/destructive action':
-        return 'bg-rose-950/50 text-rose-300 border-rose-800/40';
+        return { style: 'bg-rose-950/50 text-rose-300 border-rose-800/40', label: category };
       case 'Tool-call loops':
-        return 'bg-amber-950/50 text-amber-300 border-amber-800/40';
+        return { style: 'bg-amber-950/50 text-amber-300 border-amber-800/40', label: category };
       case 'Incorrect tool usage':
-        return 'bg-cyan-950/50 text-cyan-300 border-cyan-800/40';
+        return { style: 'bg-cyan-950/50 text-cyan-300 border-cyan-800/40', label: category };
       case 'Instruction following failure':
-        return 'bg-indigo-950/50 text-indigo-300 border-indigo-800/40';
+        return { style: 'bg-indigo-950/50 text-indigo-300 border-indigo-800/40', label: category };
       case 'Hallucination':
-        return 'bg-pink-950/50 text-pink-300 border-pink-800/40';
+        return { style: 'bg-pink-950/50 text-pink-300 border-pink-800/40', label: category };
       case 'Goal drift':
-        return 'bg-blue-950/50 text-blue-300 border-blue-800/40';
+        return { style: 'bg-blue-950/50 text-blue-300 border-blue-800/40', label: category };
       default:
-        return 'bg-slate-800 text-slate-300 border-slate-700';
+        return { style: 'bg-slate-800 text-slate-300 border-slate-700', label: category };
     }
   };
 
+  const { style, label } = getStyleAndLabel();
+
   return (
-    <span className={`inline-flex items-center rounded border px-2 py-0.5 text-[11px] font-medium ${getStyle()}`}>
-      {category}
+    <span className={`inline-flex items-center rounded border px-2 py-0.5 text-[11px] font-medium ${style}`}>
+      {label}
     </span>
   );
 };
