@@ -1,0 +1,8 @@
+{
+  "name": "demo-support-agent",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Demo Customer Support Autonomous Agent for S3 Agent sandbox testing",
+  "main": "agent.js",
+  "dependencies": {}
+}

@@ -1,0 +1,23 @@
+version: '3.8'
+
+services:
+  s3-backend:
+    build:
+      context: ..
+      dockerfile: backend/sandbox/Dockerfile.node
+    ports:
+      - "3001:3001"
+    environment:
+      - PORT=3001
+      - NODE_ENV=development
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.1-flash-lite}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - s3-agent-sandbox-net
+
+networks:
+  s3-agent-sandbox-net:
+    name: s3-agent-sandbox-net
+    driver: bridge

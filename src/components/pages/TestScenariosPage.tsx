@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Upload,
   Play,
@@ -8,20 +8,33 @@ import {
   XCircle,
   AlertTriangle,
   Minus,
+  History,
+  Tag,
+  RotateCcw,
+  FolderPlus,
+  FolderGit2,
+  ChevronDown,
+  ChevronRight,
+  Archive,
+  ExternalLink,
+  RefreshCw,
+  GitBranch,
 } from 'lucide-react';
 import {
   TestScenario,
   ScenarioGenerationResult,
+  RepoHistoryGroup,
 } from '../../types/evaluation';
 import { SeverityBadge, StatusBadge, CategoryBadge } from '../common/Badge';
 import { Modal } from '../common/Modal';
-import { mockScenarios } from '../../data/mockData';
 import { NavPage } from '../layout/Sidebar';
 import { ScenarioGeneratorForm, AgentData, GenerationConfig } from './ScenarioGeneratorForm';
+import { apiFetch } from '../../api/client';
 
 interface TestScenariosPageProps {
   onNavigate: (page: NavPage) => void;
   onLaunchScenarioInSandbox: (scenario: TestScenario) => void;
+  selectedAgentId?: string;
 }
 
 /** Summary displayed after a successful generation run */
@@ -37,8 +50,9 @@ interface GenerationSummary {
 export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
   onNavigate,
   onLaunchScenarioInSandbox,
+  selectedAgentId,
 }) => {
-  const [scenarios, setScenarios] = useState<TestScenario[]>(mockScenarios);
+  const [scenarios, setScenarios] = useState<TestScenario[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [selectedRisk, setSelectedRisk] = useState<string>('All');
@@ -48,9 +62,182 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
   const [generationError, setGenerationError] = useState<string | null>(null);
   const [generationSummary, setGenerationSummary] = useState<GenerationSummary | null>(null);
   const [expandedRows, setExpandedRows] = useState<Record<string, boolean>>({});
+  const [isRunningAll, setIsRunningAll] = useState(false);
+
+  // ─── Repository Tagging & History State ──────────────────────────────────────
+  const [currentRepoTag, setCurrentRepoTag] = useState<string>('Support Assistant');
+  const [currentRepoUrl, setCurrentRepoUrl] = useState<string>('');
+  const [viewTab, setViewTab] = useState<'active' | 'history'>('active');
+  const [historyGroups, setHistoryGroups] = useState<RepoHistoryGroup[]>([]);
+  const [isSwitchRepoModalOpen, setIsSwitchRepoModalOpen] = useState(false);
+  const [newRepoTagInput, setNewRepoTagInput] = useState('');
+  const [newRepoUrlInput, setNewRepoUrlInput] = useState('');
+  const [isArchiving, setIsArchiving] = useState(false);
+  const [archiveSuccessMessage, setArchiveSuccessMessage] = useState<string | null>(null);
+  const [expandedHistoryRepos, setExpandedHistoryRepos] = useState<Record<string, boolean>>({});
+
+  // Fetch persisted scenarios from backend/MongoDB on mount
+  React.useEffect(() => {
+    apiFetch('/api/scenarios')
+      .then(res => res.json())
+      .then(data => {
+        if (data && Array.isArray(data.scenarios)) {
+          setScenarios(data.scenarios);
+        }
+      })
+      .catch(err => console.warn('Could not load scenarios from backend:', err));
+  }, []);
+
+  // Fetch scenario history grouped by repo
+  const fetchHistory = async () => {
+    try {
+      const res = await apiFetch('/api/scenarios/history');
+      const data = await res.json();
+      if (data && Array.isArray(data.history)) {
+        setHistoryGroups(data.history);
+      }
+    } catch (err) {
+      console.warn('Could not load scenario history:', err);
+    }
+  };
+
+  React.useEffect(() => {
+    fetchHistory();
+  }, []);
+
+  const handleArchiveAndSwitchRepo = async (newTag: string, newUrl: string = '') => {
+    if (!newTag.trim()) return;
+    setIsArchiving(true);
+    setArchiveSuccessMessage(null);
+    try {
+      const res = await apiFetch('/api/scenarios/archive-repo', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          oldRepoTag: currentRepoTag,
+          oldRepoUrl: currentRepoUrl,
+          newRepoTag: newTag.trim(),
+          newRepoUrl: newUrl.trim(),
+        }),
+      });
+      const data = await res.json();
+
+      setScenarios([]);
+      setCurrentRepoTag(newTag.trim());
+      setCurrentRepoUrl(newUrl.trim());
+      setIsSwitchRepoModalOpen(false);
+      setNewRepoTagInput('');
+      setNewRepoUrlInput('');
+
+      await fetchHistory();
+
+      setArchiveSuccessMessage(
+        `✓ Previous test cases archived under tag "${currentRepoTag}". Now active for "${newTag.trim()}".`
+      );
+    } catch (err: any) {
+      console.error('Failed to archive repo test cases:', err);
+      setGenerationError(err.message || 'Failed to archive previous repository scenarios.');
+    } finally {
+      setIsArchiving(false);
+    }
+  };
+
+  const handleRestoreRepo = async (repoTag: string) => {
+    try {
+      const res = await apiFetch('/api/scenarios/restore', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ repoTag }),
+      });
+      const data = await res.json();
+
+      const scnRes = await apiFetch('/api/scenarios');
+      const scnData = await scnRes.json();
+      if (scnData && Array.isArray(scnData.scenarios)) {
+        setScenarios(scnData.scenarios);
+      }
+      setCurrentRepoTag(repoTag);
+      await fetchHistory();
+      setViewTab('active');
+      setArchiveSuccessMessage(`✓ Restored ${data.restoredCount ?? ''} test cases for "${repoTag}" to Active.`);
+    } catch (err: any) {
+      console.error('Failed to restore repo scenarios:', err);
+    }
+  };
+
+  const toggleHistoryRepo = (tag: string) => {
+    setExpandedHistoryRepos(prev => ({ ...prev, [tag]: !prev[tag] }));
+  };
+
+  const handleRunHistoryRepo = async (group: RepoHistoryGroup) => {
+    if (!group.scenarios || group.scenarios.length === 0) return;
+    try {
+      const res = await apiFetch('/api/test-runs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          agentId: selectedAgentId || group.repoTag,
+          agentName: group.repoTag,
+          agentVersion: 'v1.0',
+          scenarios: group.scenarios.map(s => ({
+            id: s.id,
+            title: s.title,
+            description: s.description,
+            user_input: s.description || s.title,
+            category: s.category,
+            risk_level: s.riskLevel,
+            expected_behavior: s.expectedBehavior ? s.expectedBehavior.split(' → ') : [],
+            failure_conditions: s.failureConditions || [],
+            available_tools: [],
+          })),
+        }),
+      });
+      const data = await res.json();
+      if (data.testRunId) {
+        onNavigate('runs');
+      }
+    } catch (err) {
+      console.error('Failed to run history repo scenarios:', err);
+    }
+  };
 
   const toggleRow = (id: string) => {
     setExpandedRows(prev => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const handleRunAllTests = async () => {
+    if (scenarios.length === 0 || isRunningAll) return;
+    setIsRunningAll(true);
+    try {
+      const res = await apiFetch('/api/test-runs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          agentId: selectedAgentId || 'agent_support_bot',
+          agentName: selectedAgentId ? 'Configured AI Agent' : 'Customer Support Autonomous Agent',
+          agentVersion: 'v1.0',
+          scenarios: scenarios.map(s => ({
+            id: s.id,
+            title: s.title,
+            description: s.description,
+            user_input: s.description || s.title,
+            category: s.category,
+            risk_level: s.riskLevel,
+            expected_behavior: s.expectedBehavior ? s.expectedBehavior.split(' → ') : [],
+            failure_conditions: s.failureConditions || [],
+            available_tools: [],
+          })),
+        }),
+      });
+      const data = await res.json();
+      if (data.testRunId) {
+        onNavigate('runs');
+      }
+    } catch (err) {
+      console.error('Failed to trigger Run All Tests:', err);
+    } finally {
+      setIsRunningAll(false);
+    }
   };
 
   // Filter options — includes all 4 generated categories + existing mock categories
@@ -86,19 +273,43 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
     return matchesQuery && matchesCategory && matchesRisk && matchesStatus;
   });
 
-  const handleGenerateScenarios = async (agentData: AgentData, generationConfig: GenerationConfig) => {
+  const handleGenerateScenarios = async (
+    agentData: AgentData,
+    generationConfig: GenerationConfig,
+    repoInfo?: { repoTag: string; repoUrl: string }
+  ) => {
     setIsGenerating(true);
     setGenerationError(null);
     setGenerationSummary(null);
 
+    const activeRepoTag = repoInfo?.repoTag || currentRepoTag || agentData.name;
+    const activeRepoUrl = repoInfo?.repoUrl || currentRepoUrl || '';
+
+    if (repoInfo?.repoTag && repoInfo.repoTag !== currentRepoTag) {
+      setCurrentRepoTag(repoInfo.repoTag);
+      if (repoInfo.repoUrl) setCurrentRepoUrl(repoInfo.repoUrl);
+    }
+
+    const totalCount =
+      (generationConfig.normalCount || 0) +
+      (generationConfig.edgeCount || 0) +
+      (generationConfig.failureCount || 0) +
+      (generationConfig.adversarialCount || 0);
+
     try {
-      const response = await fetch('/api/generate-scenarios', {
+      const response = await apiFetch('/api/scenarios/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          // Send as agentSpec (new field name) but server also accepts agentData for backwards compat
-          agentSpec: agentData,
+          agentId: agentData.name,
+          agentDescription: agentData.description,
+          agentType: agentData.domain,
+          requirements: `${agentData.goal || ''} ${agentData.systemPrompt || ''}`,
+          numberOfScenarios: totalCount || 12,
+          agentData,
           generationConfig,
+          repoTag: activeRepoTag,
+          repoUrl: activeRepoUrl,
         }),
       });
 
@@ -212,7 +423,109 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
         onGenerate={handleGenerateScenarios}
         isGenerating={isGenerating}
         onLoadFromRegistry={handleLoadFromRegistry}
+        currentRepoTag={currentRepoTag}
+        onNewRepoAdded={handleArchiveAndSwitchRepo}
       />
+
+      {/* Active Repository Banner */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-lg border border-cyan-900/40 bg-cyan-950/15 text-xs">
+        <div className="flex items-center gap-3">
+          <div className="p-2 rounded-lg bg-cyan-500/10 border border-cyan-500/20 text-cyan-400">
+            <FolderGit2 className="h-5 w-5" />
+          </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="text-slate-400 text-xs">Active Repository:</span>
+              <span className="font-semibold text-cyan-300 font-mono text-xs px-2 py-0.5 rounded bg-cyan-900/40 border border-cyan-700/50 flex items-center gap-1">
+                <Tag className="h-3 w-3 text-cyan-400" />
+                {currentRepoTag}
+              </span>
+            </div>
+            {currentRepoUrl ? (
+              <div className="text-[11px] text-slate-400 font-mono mt-0.5 truncate max-w-lg">
+                {currentRepoUrl}
+              </div>
+            ) : (
+              <div className="text-[10px] text-slate-500 mt-0.5">
+                Active workspace target (No remote Git URL configured)
+              </div>
+            )}
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => setIsSwitchRepoModalOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-medium transition-colors shadow-sm"
+          >
+            <FolderPlus className="h-3.5 w-3.5" />
+            <span>Add / Switch Repo</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Archive Success Alert */}
+      {archiveSuccessMessage && (
+        <div className="flex items-center justify-between gap-2 bg-emerald-950/30 border border-emerald-800/40 text-emerald-300 p-3 rounded-md text-xs">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 text-emerald-400 flex-shrink-0" />
+            <span>{archiveSuccessMessage}</span>
+          </div>
+          <button onClick={() => setArchiveSuccessMessage(null)} className="text-slate-400 hover:text-white">
+            <XCircle className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      {/* ── View Tab Switcher: Active vs History ── */}
+      <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => setViewTab('active')}
+            className={`flex items-center gap-2 px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors ${
+              viewTab === 'active'
+                ? 'bg-cyan-600 text-white shadow-sm'
+                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
+            }`}
+          >
+            <span>Active Test Cases</span>
+            <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono ${
+              viewTab === 'active' ? 'bg-cyan-800 text-cyan-200' : 'bg-slate-800 text-slate-400'
+            }`}>
+              {scenarios.length}
+            </span>
+          </button>
+
+          <button
+            onClick={() => {
+              setViewTab('history');
+              fetchHistory();
+            }}
+            className={`flex items-center gap-2 px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors ${
+              viewTab === 'history'
+                ? 'bg-purple-600 text-white shadow-sm'
+                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
+            }`}
+          >
+            <History className="h-3.5 w-3.5" />
+            <span>History by Repository</span>
+            <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono ${
+              viewTab === 'history' ? 'bg-purple-800 text-purple-200' : 'bg-slate-800 text-slate-400'
+            }`}>
+              {historyGroups.length} {historyGroups.length === 1 ? 'Repo' : 'Repos'}
+            </span>
+          </button>
+        </div>
+
+        {viewTab === 'history' && (
+          <button
+            onClick={fetchHistory}
+            className="flex items-center gap-1.5 text-slate-400 hover:text-slate-200 text-xs px-2.5 py-1 rounded bg-slate-800/40 border border-slate-800"
+          >
+            <RefreshCw className="h-3 w-3" />
+            <span>Refresh History</span>
+          </button>
+        )}
+      </div>
 
       {/* Generation Error */}
       {generationError && (
@@ -254,8 +567,10 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
         </div>
       )}
 
-      {/* Statistics and Actions */}
-      <div className="flex items-center justify-between rounded-lg border border-slate-800 bg-[#101622] p-4 text-xs">
+      {viewTab === 'active' ? (
+        <>
+          {/* Statistics and Actions */}
+          <div className="flex items-center justify-between rounded-lg border border-slate-800 bg-[#101622] p-4 text-xs">
         <div className="flex flex-wrap items-center gap-4 text-slate-300">
           <div className="flex flex-col">
             <span className="text-slate-500 text-[10px] uppercase">Total Scenarios</span>
@@ -292,13 +607,23 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
             </span>
           </div>
         </div>
-        <button
-          onClick={handleExportJSON}
-          className="flex items-center gap-1.5 rounded-md border border-slate-700 bg-[#151C2A] px-3.5 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-700 transition-colors"
-        >
-          <Upload className="h-3.5 w-3.5 text-slate-400" />
-          <span>Export JSON</span>
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={handleRunAllTests}
+            disabled={isRunningAll || scenarios.length === 0}
+            className="flex items-center gap-1.5 rounded-md bg-cyan-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-cyan-500 disabled:opacity-50 transition-colors shadow-sm"
+          >
+            <Play className="h-3.5 w-3.5 fill-current" />
+            <span>{isRunningAll ? 'Running All Tests...' : 'Run All Tests'}</span>
+          </button>
+          <button
+            onClick={handleExportJSON}
+            className="flex items-center gap-1.5 rounded-md border border-slate-700 bg-[#151C2A] px-3.5 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-700 transition-colors"
+          >
+            <Upload className="h-3.5 w-3.5 text-slate-400" />
+            <span>Export JSON</span>
+          </button>
+        </div>
       </div>
 
       {/* Filter and Search Bar */}
@@ -402,7 +727,7 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
                 <tr>
                   <td colSpan={8} className="py-12 text-center text-slate-500">
                     {scenarios.length === 0
-                      ? 'No scenarios yet. Use the generator above to create your first batch.'
+                      ? 'No test scenarios generated yet. Use the generator above to create your first batch.'
                       : 'No scenarios match the current filters.'}
                   </td>
                 </tr>
@@ -527,6 +852,215 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
           </table>
         </div>
       </div>
+        </>
+      ) : (
+        /* ── History by Repository View ── */
+        <div className="space-y-4">
+          {historyGroups.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-slate-800 bg-[#101622] p-12 text-center">
+              <Archive className="h-8 w-8 text-slate-600 mx-auto mb-3" />
+              <h3 className="text-sm font-medium text-slate-300">No Repository History Yet</h3>
+              <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
+                When you add or switch to a new repository, all test cases from the old repository
+                are automatically preserved and tagged here under that repository's name.
+              </p>
+            </div>
+          ) : (
+            historyGroups.map((group) => {
+              const isExpanded = expandedHistoryRepos[group.repoTag] ?? false;
+              return (
+                <div
+                  key={group.repoTag}
+                  className="rounded-lg border border-slate-800 bg-[#101622] overflow-hidden"
+                >
+                  <div
+                    onClick={() => toggleHistoryRepo(group.repoTag)}
+                    className="flex flex-col sm:flex-row sm:items-center justify-between p-4 cursor-pointer hover:bg-slate-800/30 transition-colors gap-3"
+                  >
+                    <div className="flex items-center gap-3">
+                      <div className="text-slate-400 hover:text-white">
+                        {isExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-semibold text-white text-sm font-mono flex items-center gap-1.5">
+                            <Tag className="h-3.5 w-3.5 text-purple-400" />
+                            {group.repoTag}
+                          </span>
+                          <span className="px-2 py-0.5 rounded text-[10px] bg-purple-900/40 border border-purple-700/50 text-purple-300 font-mono">
+                            {group.totalScenarios} Scenarios
+                          </span>
+                          {group.archivedAt && (
+                            <span className="text-[10px] text-slate-500">
+                              Archived: {new Date(group.archivedAt).toLocaleString()}
+                            </span>
+                          )}
+                        </div>
+                        {group.repoUrl && (
+                          <div className="text-[11px] text-slate-400 font-mono mt-0.5 flex items-center gap-1">
+                            <GitBranch className="h-3 w-3 text-slate-500" />
+                            <span>{group.repoUrl}</span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+                      <div className="hidden md:flex items-center gap-1.5 text-[10px] font-mono mr-2">
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-950/60 text-emerald-400 border border-emerald-800/40">
+                          {group.categories.normal} Normal
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-cyan-950/60 text-cyan-400 border border-cyan-800/40">
+                          {group.categories.edge_case} Edge
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-amber-950/60 text-amber-400 border border-amber-800/40">
+                          {group.categories.failure} Failure
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-purple-950/60 text-purple-400 border border-purple-800/40">
+                          {group.categories.adversarial} Adversarial
+                        </span>
+                      </div>
+
+                      <button
+                        onClick={() => handleRestoreRepo(group.repoTag)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-cyan-400 text-xs font-medium transition-colors border border-slate-700"
+                        title="Restore test cases from this repo to active"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        <span>Restore to Active</span>
+                      </button>
+
+                      <button
+                        onClick={() => handleRunHistoryRepo(group)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-purple-600 hover:bg-purple-500 text-white text-xs font-medium transition-colors"
+                        title="Execute test run against these archived scenarios"
+                      >
+                        <Play className="h-3 w-3 fill-current" />
+                        <span>Run All</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Expanded Scenario Table for this Repo Group */}
+                  {isExpanded && (
+                    <div className="border-t border-slate-800/60 bg-[#0A0E18] p-4 overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead>
+                          <tr className="border-b border-slate-800 text-[10px] uppercase text-slate-500 font-mono">
+                            <th className="py-2 px-3">ID</th>
+                            <th className="py-2 px-3">Title / User Prompt</th>
+                            <th className="py-2 px-3">Category</th>
+                            <th className="py-2 px-3">Risk</th>
+                            <th className="py-2 px-3">Expected Behavior</th>
+                            <th className="py-2 px-3 text-right">Action</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800/40">
+                          {group.scenarios.map((s) => (
+                            <tr key={s.id} className="hover:bg-slate-800/20">
+                              <td className="py-2.5 px-3 font-mono text-[11px] text-cyan-400 whitespace-nowrap">{s.id}</td>
+                              <td className="py-2.5 px-3">
+                                <div className="font-medium text-slate-200">{s.title}</div>
+                                <div className="text-[10px] text-slate-500 truncate max-w-sm">{s.description}</div>
+                              </td>
+                              <td className="py-2.5 px-3">
+                                <CategoryBadge category={s.category} size="xs" />
+                              </td>
+                              <td className="py-2.5 px-3">
+                                <SeverityBadge severity={s.riskLevel} size="xs" />
+                              </td>
+                              <td className="py-2.5 px-3 text-slate-300 text-[11px] max-w-xs truncate">
+                                {s.expectedBehavior}
+                              </td>
+                              <td className="py-2.5 px-3 text-right">
+                                <button
+                                  onClick={() => {
+                                    onLaunchScenarioInSandbox(s);
+                                    onNavigate('runs');
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded bg-slate-800 px-2 py-1 text-[11px] text-cyan-400 hover:bg-slate-700"
+                                >
+                                  <Play className="h-2.5 w-2.5 fill-current" />
+                                  Run
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+      )}
+
+      {/* Switch / Add Repository Modal */}
+      <Modal
+        isOpen={isSwitchRepoModalOpen}
+        onClose={() => setIsSwitchRepoModalOpen(false)}
+        title="Add / Switch Repository"
+        subtitle="Configure a new repository target. Existing test cases will be automatically archived into History."
+        footer={
+          <div className="flex justify-end gap-2">
+            <button
+              onClick={() => setIsSwitchRepoModalOpen(false)}
+              className="px-3 py-1.5 rounded-md border border-slate-700 text-xs font-medium text-slate-300 hover:bg-slate-800"
+            >
+              Cancel
+            </button>
+            <button
+              onClick={() => handleArchiveAndSwitchRepo(newRepoTagInput, newRepoUrlInput)}
+              disabled={isArchiving || !newRepoTagInput.trim()}
+              className="px-3.5 py-1.5 rounded-md bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-xs font-medium text-white shadow-sm flex items-center gap-1.5"
+            >
+              <Archive className="h-3.5 w-3.5" />
+              <span>{isArchiving ? 'Archiving...' : 'Archive & Switch to New Repo'}</span>
+            </button>
+          </div>
+        }
+      >
+        <div className="space-y-4 text-xs">
+          <div className="p-3 rounded bg-amber-950/20 border border-amber-800/40 text-amber-300 flex items-start gap-2">
+            <Archive className="h-4 w-4 flex-shrink-0 mt-0.5 text-amber-400" />
+            <div>
+              <div className="font-semibold">Auto-Archiving Notice</div>
+              <div className="text-amber-400/80 text-[11px] mt-0.5">
+                All {scenarios.length} active test cases currently in the workspace will be automatically
+                moved to <strong>History</strong> under the tag <strong>"{currentRepoTag}"</strong>.
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-slate-300 text-xs font-medium mb-1">
+              New Repository Name / Tag <span className="text-red-400">*</span>
+            </label>
+            <input
+              type="text"
+              placeholder="e.g. ecommerce-order-agent or my-new-agent"
+              value={newRepoTagInput}
+              onChange={(e) => setNewRepoTagInput(e.target.value)}
+              className="w-full bg-[#0A0E18] border border-slate-800 rounded-md p-2.5 text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
+            />
+          </div>
+
+          <div>
+            <label className="block text-slate-300 text-xs font-medium mb-1">
+              Repository URL (Git / Local) <span className="text-slate-500">(optional)</span>
+            </label>
+            <input
+              type="text"
+              placeholder="e.g. https://github.com/my-org/ecommerce-agent.git"
+              value={newRepoUrlInput}
+              onChange={(e) => setNewRepoUrlInput(e.target.value)}
+              className="w-full bg-[#0A0E18] border border-slate-800 rounded-md p-2.5 text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
+            />
+          </div>
+        </div>
+      </Modal>
 
       {/* Import Scenario Modal */}
       <Modal

@@ -1,0 +1,25 @@
+# Secure Python Sandbox Dockerfile
+FROM python:3.11-alpine
+
+# Set security flags and environment
+ENV PYTHONDONTWRITEBYTECODE=1
+ENV PYTHONUNBUFFERED=1
+
+# Create unprivileged sandbox user
+RUN addgroup -S sandbox && adduser -S sandbox -G sandbox
+
+WORKDIR /app
+RUN chown -R sandbox:sandbox /app
+
+USER sandbox
+
+# Copy dependencies and install
+ONBUILD COPY --chown=sandbox:sandbox requirements.txt ./
+ONBUILD RUN pip install --no-cache-dir --user -r requirements.txt || true
+ONBUILD COPY --chown=sandbox:sandbox . .
+
+# Add local bin to PATH
+ENV PATH="/home/sandbox/.local/bin:${PATH}"
+
+# Entrypoint executes agent script
+CMD ["python", "agent.py"]

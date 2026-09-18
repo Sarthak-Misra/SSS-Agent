@@ -12,13 +12,13 @@ import { RegressionPage } from './components/pages/RegressionPage';
 import { ReportsPage } from './components/pages/ReportsPage';
 import { SettingsPage } from './components/pages/SettingsPage';
 import { TestScenario } from './types/evaluation';
-import { mockScenarios } from './data/mockData';
+import { apiFetch } from './api/client';
 
 export function App() {
   const [currentPage, setCurrentPage] = useState<NavPage>('overview');
-  const [selectedAgentId, setSelectedAgentId] = useState<string>('agent_support_bot');
-  const [selectedVersion, setSelectedVersion] = useState<string>('v1.5 (Release Candidate)');
-  const [currentRunId, setCurrentRunId] = useState<string>('RUN-8492');
+  const [selectedAgentId, setSelectedAgentId] = useState<string>('');
+  const [selectedVersion, setSelectedVersion] = useState<string>('v1.0');
+  const [currentRunId, setCurrentRunId] = useState<string>('');
   const [scenarioOverride, setScenarioOverride] = useState<TestScenario | null>(null);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState<boolean>(false);
 
@@ -32,13 +32,24 @@ export function App() {
     setCurrentPage('runs');
   };
 
+  const handleSelectScenarioById = async (scId: string) => {
+    try {
+      const res = await apiFetch('/api/scenarios');
+      if (res.ok) {
+        const data = await res.json();
+        const found = data.scenarios?.find((s: any) => s.id === scId);
+        if (found) setScenarioOverride(found);
+      }
+    } catch { /* ignore */ }
+    setCurrentPage('runs');
+  };
+
   return (
     <div className="flex h-screen w-full overflow-hidden bg-[#0B0F17] text-slate-200 font-sans">
       {/* Left Sidebar */}
       <Sidebar
         currentPage={currentPage}
         onSelectPage={(page) => setCurrentPage(page)}
-        failureCount={12}
       />
 
       {/* Main Right Content Area */}
@@ -65,6 +76,7 @@ export function App() {
             <TestScenariosPage
               onNavigate={setCurrentPage}
               onLaunchScenarioInSandbox={handleLaunchScenario}
+              selectedAgentId={selectedAgentId}
             />
           )}
 
@@ -72,6 +84,7 @@ export function App() {
             <TestRunPage
               currentRunId={currentRunId}
               scenarioOverride={scenarioOverride}
+              selectedAgentId={selectedAgentId}
             />
           )}
 
@@ -86,11 +99,7 @@ export function App() {
           {currentPage === 'failures' && (
             <FailureAnalysisPage
               onNavigate={setCurrentPage}
-              onOpenTestRun={(scId) => {
-                const sc = mockScenarios.find((s) => s.id === scId);
-                if (sc) setScenarioOverride(sc);
-                setCurrentPage('runs');
-              }}
+              onOpenTestRun={handleSelectScenarioById}
             />
           )}
 
@@ -101,11 +110,7 @@ export function App() {
           {currentPage === 'regression' && (
             <RegressionPage
               onNavigate={setCurrentPage}
-              onSelectScenario={(scId) => {
-                const sc = mockScenarios.find((s) => s.id === scId);
-                if (sc) setScenarioOverride(sc);
-                setCurrentPage('runs');
-              }}
+              onSelectScenario={handleSelectScenarioById}
             />
           )}
 
@@ -122,10 +127,7 @@ export function App() {
         isOpen={isCommandPaletteOpen}
         onClose={() => setIsCommandPaletteOpen(false)}
         onNavigate={(page) => setCurrentPage(page)}
-        onSelectScenario={(scId) => {
-          const sc = mockScenarios.find((s) => s.id === scId);
-          if (sc) setScenarioOverride(sc);
-        }}
+        onSelectScenario={handleSelectScenarioById}
       />
     </div>
   );

@@ -1,13 +1,56 @@
 import express from 'express';
 import cors from 'cors';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
+import testRunRoutes from './backend/src/routes/testRunRoutes.js';
+import scenarioRoutes from './backend/src/routes/scenarioRoutes.js';
+import agentRoutes from './backend/src/routes/agentRoutes.js';
+import analyticsRoutes from './backend/src/routes/analyticsRoutes.js';
+import { defaultMockManager } from './backend/src/services/mockManager.js';
+import { TestRunController } from './backend/src/controllers/testRunController.js';
+import { ScenarioController } from './backend/src/controllers/scenarioController.js';
+import { AgentController } from './backend/src/controllers/agentController.js';
+import { connectDB } from './backend/src/config/db.js';
+import { initDatabase } from './backend/src/config/initDatabase.js';
 
-dotenv.config();
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+// Load strictly backend/.env with quiet mode (do not load frontend root .env)
+dotenv.config({ path: path.resolve(__dirname, 'backend/.env'), quiet: true });
+
+const allowedOrigins = [
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+  process.env.FRONTEND_URL,
+].filter(Boolean);
 
 const app = express();
-app.use(cors());
+app.use(cors({
+  origin: (origin, callback) => {
+    if (!origin || allowedOrigins.includes(origin) || allowedOrigins.includes(origin.replace(/\/$/, ''))) {
+      return callback(null, true);
+    }
+    return callback(new Error(`Origin ${origin} not allowed by CORS`));
+  },
+  credentials: true,
+}));
 app.use(express.json());
+
+// ─── Test Execution, Scenarios, Agents & Generic Dynamic Mock Routes ───────────
+app.get('/api/sandbox/health', TestRunController.getSandboxHealth);
+app.use('/api/scenarios', scenarioRoutes);
+app.post('/api/generate-scenarios', ScenarioController.generateScenarios);
+app.use('/api/test-runs', testRunRoutes);
+app.use('/api/agents', agentRoutes);
+app.get('/api/agent-spec/:agentId', AgentController.getAgentSpec);
+app.use('/api', analyticsRoutes);
+app.get('/mock/tool-calls/:testRunId', (req, res) => {
+  res.json({ toolCalls: defaultMockManager.interceptor.getToolCalls(req.params.testRunId) });
+});
+app.use('/mock', defaultMockManager.handleDynamicRequest);
 
 const port = process.env.PORT || 3001;
 
@@ -713,49 +756,7 @@ app.post('/api/generate-scenarios', async (req, res) => {
   }
 });
 
-/**
- * GET /api/agent-spec/:agentId
- *
- * Returns the full AgentSpecification for a registered agent.
- * Allows the frontend to pre-fill the generator form from a known agent.
- */
-app.get('/api/agent-spec/:agentId', (req, res) => {
-  const { agentId } = req.params;
 
-  if (!agentId || agentId.trim() === '') {
-    return res.status(400).json({
-      error: 'MISSING_AGENT_ID',
-      message: 'Agent ID is required.',
-    });
-  }
-
-  const agent = AGENT_REGISTRY.find(a => a.id === agentId);
-
-  if (!agent) {
-    return res.status(404).json({
-      error: 'AGENT_NOT_FOUND',
-      message: `Agent with ID "${agentId}" was not found in the registry.`,
-    });
-  }
-
-  return res.json(agent);
-});
-
-/**
- * GET /api/agents
- *
- * Returns the list of registered agents (summary, not full spec).
- */
-app.get('/api/agents', (req, res) => {
-  const summaries = AGENT_REGISTRY.map(({ id, name, description, domain, tools }) => ({
-    id,
-    name,
-    description,
-    domain,
-    toolCount: tools.length,
-  }));
-  return res.json({ agents: summaries });
-});
 
 /**
  * GET /api/health
@@ -1356,7 +1357,9 @@ Default branch: ${repoMeta.default_branch}`);
 });
 
 // ─── Start Server ──────────────────────────────────────────────────────────────
-app.listen(port, '127.0.0.1', () => {
-  console.log(`[server] API server running on http://127.0.0.1:${port}`);
+app.listen(port, async () => {
+  console.log(`[server] API server running on port ${port} (http://localhost:${port})`);
   console.log(`[server] LLM configured: ${!!ai} | Model: ${GEMINI_MODEL}`);
+  await connectDB();
+  await initDatabase();
 });

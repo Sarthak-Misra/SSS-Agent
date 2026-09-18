@@ -1,0 +1,23 @@
+# Secure Node.js Sandbox Dockerfile
+FROM node:20-alpine
+
+# Set security flags and environment
+ENV NODE_ENV=production
+ENV CI=true
+
+# Create sandbox user and working directory
+WORKDIR /app
+
+# Ensure non-root ownership
+RUN chown -R node:node /app
+
+# Switch to unprivileged user
+USER node
+
+# Copy dependency definitions and install
+ONBUILD COPY --chown=node:node package*.json ./
+ONBUILD RUN npm ci --omit=dev --ignore-scripts || npm install --omit=dev --ignore-scripts
+ONBUILD COPY --chown=node:node . .
+
+# Entrypoint executes the agent script
+CMD ["node", "agent.js"]

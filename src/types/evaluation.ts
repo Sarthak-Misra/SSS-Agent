@@ -134,6 +134,24 @@ export interface TestScenario {
   createdAt: string;
   tags: string[];
   failureConditions?: string[];
+  repoUrl?: string;
+  repoTag?: string;
+  isArchived?: boolean;
+  archivedAt?: string;
+}
+
+export interface RepoHistoryGroup {
+  repoTag: string;
+  repoUrl?: string;
+  archivedAt: string;
+  totalScenarios: number;
+  categories: {
+    normal: number;
+    edge_case: number;
+    failure: number;
+    adversarial: number;
+  };
+  scenarios: TestScenario[];
 }
 
 export type StepType =
@@ -167,14 +185,22 @@ export interface ExecutionLog {
 
 export interface TestRun {
   id: string;
+  agentId?: string;
   scenarioId: string;
   scenarioTitle: string;
   agentName: string;
   agentVersion: string;
-  status: 'RUNNING' | 'COMPLETED' | 'FAILED' | 'STOPPED';
+  status: 'RUNNING' | 'COMPLETED' | 'FAILED' | 'STOPPED' | 'QUEUED' | 'PARTIAL' | 'INFRA_ERROR';
   totalScenarios: number;
+  completedScenarios?: number;
   passedScenarios: number;
   failedScenarios: number;
+  total?: number;
+  completed?: number;
+  passed?: number;
+  failed?: number;
+  errors?: number;
+  timeouts?: number;
   reliabilityScore: number;
   executionTimeMs: number;
   toolCallsCount: number;
@@ -189,6 +215,7 @@ export interface TestRun {
   steps: ExecutionStep[];
   logs: ExecutionLog[];
   finalResultText?: string;
+  results?: any[];
 }
 
 export interface FailureRecord {

@@ -13,6 +13,7 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { AgentAdapterResult } from '../../types/evaluation';
+import { apiFetch } from '../../api/client';
 
 // ─── Types ─────────────────────────────────────────────────────────────────────
 
@@ -49,9 +50,11 @@ export interface GenerationConfig {
 type InputMode = 'manual' | 'url' | 'github';
 
 interface Props {
-  onGenerate: (agentData: AgentData, config: GenerationConfig) => void;
+  onGenerate: (agentData: AgentData, config: GenerationConfig, repoInfo?: { repoTag: string; repoUrl: string }) => void;
   isGenerating: boolean;
   onLoadFromRegistry?: (agentId: string) => void;
+  currentRepoTag?: string;
+  onNewRepoAdded?: (newRepoTag: string, newRepoUrl: string) => Promise<void>;
 }
 
 // ─── Helpers ───────────────────────────────────────────────────────────────────
@@ -66,7 +69,13 @@ const SOURCE_BADGE: Record<string, { label: string; color: string }> = {
 
 // ─── Component ─────────────────────────────────────────────────────────────────
 
-export const ScenarioGeneratorForm: React.FC<Props> = ({ onGenerate, isGenerating }) => {
+export const ScenarioGeneratorForm: React.FC<Props> = ({
+  onGenerate,
+  isGenerating,
+  onLoadFromRegistry,
+  currentRepoTag,
+  onNewRepoAdded,
+}) => {
 
   // ── Input mode ──────────────────────────────────────────────────────────────
   const [inputMode, setInputMode] = useState<InputMode>('manual');
@@ -156,7 +165,7 @@ export const ScenarioGeneratorForm: React.FC<Props> = ({ onGenerate, isGeneratin
     setUrlResult(null);
 
     try {
-      const response = await fetch('/api/agent-adapter/from-url', {
+      const response = await apiFetch('/api/agent-adapter/from-url', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url: adapterUrl.trim() }),
@@ -185,7 +194,7 @@ export const ScenarioGeneratorForm: React.FC<Props> = ({ onGenerate, isGeneratin
     setGithubResult(null);
 
     try {
-      const response = await fetch('/api/agent-adapter/from-github', {
+      const response = await apiFetch('/api/agent-adapter/from-github', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -202,6 +211,11 @@ export const ScenarioGeneratorForm: React.FC<Props> = ({ onGenerate, isGeneratin
       const result: AgentAdapterResult = data;
       setGithubResult(result);
       prefillForm(result.spec);
+
+      if (onNewRepoAdded) {
+        const repoName = githubUrl.trim().split('/').pop()?.replace('.git', '') || result.spec.name || 'new-repo';
+        await onNewRepoAdded(repoName, githubUrl.trim());
+      }
     } catch (err: any) {
       setGithubError(err.message || 'Failed to extract agent spec from GitHub repository.');
     } finally {
@@ -225,11 +239,20 @@ export const ScenarioGeneratorForm: React.FC<Props> = ({ onGenerate, isGeneratin
   };
 
   const submit = () => {
+    const effectiveRepo = githubUrl.trim() ? {
+      repoTag: githubUrl.trim().split('/').pop()?.replace('.git', '') || agentName,
+      repoUrl: githubUrl.trim(),
+    } : {
+      repoTag: currentRepoTag || agentName || 'default-repo',
+      repoUrl: '',
+    };
+
     onGenerate(
       { name: agentName, description: agentDesc, goal: agentGoal, systemPrompt, domain, tools,
         safetyConstraints: safetyConstraints || undefined, businessRules: businessRules || undefined,
         knownLimitations: knownLimitations || undefined, apis: apis || undefined },
-      { normalCount, edgeCount, failureCount, adversarialCount }
+      { normalCount, edgeCount, failureCount, adversarialCount },
+      effectiveRepo
     );
   };
 

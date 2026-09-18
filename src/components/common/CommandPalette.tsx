@@ -11,10 +11,9 @@ import {
   FileText,
   Settings,
   ArrowRight,
-  Sparkles,
 } from 'lucide-react';
 import { NavPage } from '../layout/Sidebar';
-import { mockScenarios, mockFailures } from '../../data/mockData';
+import { apiFetch } from '../../api/client';
 
 interface CommandPaletteProps {
   isOpen: boolean;
@@ -30,13 +29,26 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onSelectScenario,
 }) => {
   const [query, setQuery] = useState('');
+  const [scenarios, setScenarios] = useState<any[]>([]);
+  const [failures, setFailures] = useState<any[]>([]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    apiFetch('/api/scenarios')
+      .then(r => r.json())
+      .then(d => { if (Array.isArray(d.scenarios)) setScenarios(d.scenarios); })
+      .catch(() => {});
+    apiFetch('/api/failures')
+      .then(r => r.json())
+      .then(d => { if (Array.isArray(d.failures)) setFailures(d.failures); })
+      .catch(() => {});
+  }, [isOpen]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
         e.preventDefault();
-        if (isOpen) onClose();
-        else onClose(); // parent toggles
+        onClose();
       }
       if (e.key === 'Escape' && isOpen) {
         onClose();
@@ -54,7 +66,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     { id: 'runs' as NavPage, name: 'Interactive Sandbox Runner & Traces', icon: PlaySquare },
     { id: 'failures' as NavPage, name: 'Failure Analysis & Root Cause', icon: AlertTriangle },
     { id: 'reliability' as NavPage, name: 'Reliability Scorecard & Metrics', icon: Activity },
-    { id: 'regression' as NavPage, name: 'Version Regression (v1.4 vs v1.5)', icon: GitCompare },
+    { id: 'regression' as NavPage, name: 'Version Regression Analysis', icon: GitCompare },
     { id: 'reports' as NavPage, name: 'Audit & Compliance Reports', icon: FileText },
     { id: 'agents' as NavPage, name: 'Agent Registry & Tool Policies', icon: Bot },
     { id: 'settings' as NavPage, name: 'Isolation & Security Settings', icon: Settings },
@@ -64,17 +76,17 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     p.name.toLowerCase().includes(query.toLowerCase())
   );
 
-  const filteredScenarios = mockScenarios.filter(
+  const filteredScenarios = scenarios.filter(
     (s) =>
-      s.title.toLowerCase().includes(query.toLowerCase()) ||
-      s.id.toLowerCase().includes(query.toLowerCase()) ||
-      s.category.toLowerCase().includes(query.toLowerCase())
+      (s.title || '').toLowerCase().includes(query.toLowerCase()) ||
+      (s.id || '').toLowerCase().includes(query.toLowerCase()) ||
+      (s.category || '').toLowerCase().includes(query.toLowerCase())
   );
 
-  const filteredFailures = mockFailures.filter(
+  const filteredFailures = failures.filter(
     (f) =>
-      f.scenarioTitle.toLowerCase().includes(query.toLowerCase()) ||
-      f.id.toLowerCase().includes(query.toLowerCase())
+      (f.scenarioTitle || '').toLowerCase().includes(query.toLowerCase()) ||
+      (f.id || '').toLowerCase().includes(query.toLowerCase())
   );
 
   return (
@@ -129,7 +141,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           {filteredScenarios.length > 0 && (
             <div>
               <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                Adversarial Scenarios
+                Test Scenarios
               </div>
               {filteredScenarios.slice(0, 3).map((sc) => (
                 <button
@@ -139,13 +151,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                     onNavigate('scenarios');
                     onClose();
                   }}
-                  className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs text-slate-300 hover:bg-slate-800/70 hover:text-white transition-colors text-left"
+                  className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs text-slate-300 hover:bg-slate-800/70 hover:text-white transition-colors"
                 >
-                  <div className="truncate pr-2">
-                    <span className="font-mono text-cyan-400 text-[11px] mr-2">[{sc.id}]</span>
-                    <span>{sc.title}</span>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-[10px] text-cyan-400">[{sc.id}]</span>
+                    <span className="truncate">{sc.title}</span>
                   </div>
-                  <span className="text-[10px] text-slate-500 font-mono">{sc.riskLevel}</span>
+                  <span className="text-[10px] text-slate-500 capitalize">{sc.category}</span>
                 </button>
               ))}
             </div>
@@ -154,23 +166,23 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           {/* Failures */}
           {filteredFailures.length > 0 && (
             <div>
-              <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                Detected Failures
+              <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-rose-500">
+                Failures
               </div>
-              {filteredFailures.slice(0, 3).map((fl) => (
+              {filteredFailures.slice(0, 3).map((f) => (
                 <button
-                  key={fl.id}
+                  key={f.id}
                   onClick={() => {
                     onNavigate('failures');
                     onClose();
                   }}
-                  className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs text-slate-300 hover:bg-slate-800/70 hover:text-white transition-colors text-left"
+                  className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs text-slate-300 hover:bg-slate-800/70 hover:text-white transition-colors"
                 >
-                  <div className="truncate pr-2">
-                    <span className="font-mono text-rose-400 text-[11px] mr-2">[{fl.id}]</span>
-                    <span>{fl.scenarioTitle}</span>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-[10px] text-rose-400">[{f.id.slice(0, 8)}]</span>
+                    <span className="truncate">{f.scenarioTitle}</span>
                   </div>
-                  <span className="text-[10px] text-rose-400 font-mono">{fl.severity}</span>
+                  <span className="text-[10px] text-rose-400">{f.severity}</span>
                 </button>
               ))}
             </div>
@@ -180,3 +192,5 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     </div>
   );
 };
+
+export default CommandPalette;
