@@ -12,8 +12,10 @@ import { defaultMockManager } from './backend/src/services/mockManager.js';
 import { TestRunController } from './backend/src/controllers/testRunController.js';
 import { ScenarioController } from './backend/src/controllers/scenarioController.js';
 import { AgentController } from './backend/src/controllers/agentController.js';
+import { AuthController } from './backend/src/controllers/authController.js';
 import { connectDB } from './backend/src/config/db.js';
 import { initDatabase } from './backend/src/config/initDatabase.js';
+import authRoutes from './backend/src/routes/authRoutes.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -41,6 +43,7 @@ app.use(express.json());
 
 // ─── Test Execution, Scenarios, Agents & Generic Dynamic Mock Routes ───────────
 app.get('/api/sandbox/health', TestRunController.getSandboxHealth);
+app.use('/api/auth', authRoutes);
 app.use('/api/scenarios', scenarioRoutes);
 app.post('/api/generate-scenarios', ScenarioController.generateScenarios);
 app.use('/api/test-runs', testRunRoutes);
@@ -1361,5 +1364,5 @@ app.listen(port, async () => {
   console.log(`[server] API server running on port ${port} (http://localhost:${port})`);
   console.log(`[server] LLM configured: ${!!ai} | Model: ${GEMINI_MODEL}`);
   await connectDB();
-  await initDatabase();
+  await AuthController.seedDefaultUser();
 });

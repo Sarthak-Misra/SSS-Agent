@@ -70,6 +70,8 @@ const TestScenarioSchema = new Schema({
   tags: { type: [String], default: [] },
   attackVector: { type: String },
   source: { type: String, default: 'ai_generated' },
+  status: { type: String, default: 'Pending', index: true },
+  lastRunAt: { type: Date },
   repoUrl: { type: String, default: '', index: true },
   repoTag: { type: String, default: '', index: true },
   isArchived: { type: Boolean, default: false, index: true },

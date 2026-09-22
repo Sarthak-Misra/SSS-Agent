@@ -65,7 +65,7 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
   const [isRunningAll, setIsRunningAll] = useState(false);
 
   // ─── Repository Tagging & History State ──────────────────────────────────────
-  const [currentRepoTag, setCurrentRepoTag] = useState<string>('Support Assistant');
+  const [currentRepoTag, setCurrentRepoTag] = useState<string>('');
   const [currentRepoUrl, setCurrentRepoUrl] = useState<string>('');
   const [viewTab, setViewTab] = useState<'active' | 'history'>('active');
   const [historyGroups, setHistoryGroups] = useState<RepoHistoryGroup[]>([]);
@@ -216,7 +216,7 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
           agentId: selectedAgentId || 'agent_support_bot',
           agentName: selectedAgentId ? 'Configured AI Agent' : 'Customer Support Autonomous Agent',
           agentVersion: 'v1.0',
-          scenarios: scenarios.map(s => ({
+          scenarios: filteredScenarios.map(s => ({
             id: s.id,
             title: s.title,
             description: s.description,
@@ -427,41 +427,7 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
         onNewRepoAdded={handleArchiveAndSwitchRepo}
       />
 
-      {/* Active Repository Banner */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-lg border border-cyan-900/40 bg-cyan-950/15 text-xs">
-        <div className="flex items-center gap-3">
-          <div className="p-2 rounded-lg bg-cyan-500/10 border border-cyan-500/20 text-cyan-400">
-            <FolderGit2 className="h-5 w-5" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="text-slate-400 text-xs">Active Repository:</span>
-              <span className="font-semibold text-cyan-300 font-mono text-xs px-2 py-0.5 rounded bg-cyan-900/40 border border-cyan-700/50 flex items-center gap-1">
-                <Tag className="h-3 w-3 text-cyan-400" />
-                {currentRepoTag}
-              </span>
-            </div>
-            {currentRepoUrl ? (
-              <div className="text-[11px] text-slate-400 font-mono mt-0.5 truncate max-w-lg">
-                {currentRepoUrl}
-              </div>
-            ) : (
-              <div className="text-[10px] text-slate-500 mt-0.5">
-                Active workspace target (No remote Git URL configured)
-              </div>
-            )}
-          </div>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => setIsSwitchRepoModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-medium transition-colors shadow-sm"
-          >
-            <FolderPlus className="h-3.5 w-3.5" />
-            <span>Add / Switch Repo</span>
-          </button>
-        </div>
-      </div>
+
 
       {/* Archive Success Alert */}
       {archiveSuccessMessage && (
@@ -610,11 +576,11 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
         <div className="flex items-center gap-2">
           <button
             onClick={handleRunAllTests}
-            disabled={isRunningAll || scenarios.length === 0}
+            disabled={isRunningAll || filteredScenarios.length === 0}
             className="flex items-center gap-1.5 rounded-md bg-cyan-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-cyan-500 disabled:opacity-50 transition-colors shadow-sm"
           >
             <Play className="h-3.5 w-3.5 fill-current" />
-            <span>{isRunningAll ? 'Running All Tests...' : 'Run All Tests'}</span>
+            <span>{isRunningAll ? 'Running Tests...' : `Run ${filteredScenarios.length === scenarios.length ? 'All' : filteredScenarios.length} Tests`}</span>
           </button>
           <button
             onClick={handleExportJSON}

@@ -60,10 +60,6 @@ export const AgentController = {
 
     try {
       let agents = await Agent.find().sort({ createdAt: -1 }).lean();
-      if (!agents || agents.length === 0) {
-        await seedDefaultAgentsIfEmpty();
-        agents = await Agent.find().sort({ createdAt: -1 }).lean();
-      }
 
       const result = [];
       for (const ag of agents) {

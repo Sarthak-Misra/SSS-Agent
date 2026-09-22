@@ -1,5 +1,5 @@
 import { TestRunRepository } from '../models/testRun.js';
-import { Agent, AgentVersion } from '../models/schema.js';
+import { Agent, AgentVersion, TestScenario } from '../models/schema.js';
 import { defaultScenarioRunner } from '../services/scenarioRunner.js';
 import { defaultDockerService } from '../services/dockerService.js';
 import { isDatabaseConnected } from '../config/db.js';
@@ -425,6 +425,19 @@ export const TestRunController = {
           steps: allSteps,
           logs: allLogs,
         }).catch(err => console.warn('[testRunController] Incremental Mongo update warning:', err.message));
+
+        // Update the original TestScenario with the final execution status
+        if (scenario.id && !scenario.id.startsWith('TC-GEN-')) {
+          await TestScenario.updateOne(
+            { scenarioId: scenario.id },
+            { 
+              $set: { 
+                status: result.status === 'PASSED' ? 'Passed' : (result.status === 'INFRA_ERROR' || result.status === 'PENDING' ? 'Pending' : 'Failed'),
+                lastRunAt: new Date()
+              } 
+            }
+          ).catch(err => console.warn('[testRunController] Could not update TestScenario status:', err.message));
+        }
       } catch (err) {
         console.error(`[testRunController] Scenario error in run ${testRunId}:`, err);
         errors++;

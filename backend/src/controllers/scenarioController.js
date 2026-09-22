@@ -181,7 +181,7 @@ export const ScenarioController = {
         failureConditions: d.failureConditions || [],
         availableTools: d.availableTools || [],
         faultInjection: d.faultInjection || null,
-        status: 'Unexecuted',
+        status: d.status || 'Pending',
         agentId: d.agentId || '',
         repoTag: d.repoTag || '',
         repoUrl: d.repoUrl || '',

@@ -7,6 +7,8 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../../api/client';
 
+import { authService } from '../../api/authService';
+
 interface TopbarProps {
   selectedAgentId: string;
   onSelectAgent: (agentId: string) => void;
@@ -24,6 +26,12 @@ export const Topbar: React.FC<TopbarProps> = ({
 }) => {
   const [showNotifications, setShowNotifications] = useState(false);
   const [agents, setAgents] = useState<any[]>([]);
+
+  // Get current user from auth service
+  const user = authService.getUser();
+  const userName = user?.name || 'User';
+  const userInitial = userName.charAt(0).toUpperCase();
+  const userRole = user?.role === 'admin' ? 'Administrator' : 'Member';
 
   useEffect(() => {
     let mounted = true;
@@ -100,15 +108,28 @@ export const Topbar: React.FC<TopbarProps> = ({
           </kbd>
         </div>
 
-        {/* User Profile */}
-        <div className="flex items-center gap-2 pl-2 border-l border-slate-800">
-          <div className="h-7 w-7 rounded-full bg-cyan-950 border border-cyan-800/60 flex items-center justify-center text-cyan-400 font-bold text-xs">
-            A
+        {/* User Profile & Logout */}
+        <div className="flex items-center gap-3 pl-2 border-l border-slate-800">
+          <div className="flex items-center gap-2 cursor-pointer hover:opacity-80 transition-opacity">
+            <div className="h-7 w-7 rounded-full bg-cyan-950 border border-cyan-800/60 flex items-center justify-center text-cyan-400 font-bold text-xs uppercase">
+              {userInitial}
+            </div>
+            <div className="hidden md:block text-left text-xs leading-tight">
+              <div className="font-medium text-slate-200 truncate max-w-[120px]">{userName}</div>
+              <div className="text-[10px] text-slate-500">{userRole}</div>
+            </div>
           </div>
-          <div className="hidden md:block text-left text-xs leading-tight">
-            <div className="font-medium text-slate-200">Admin</div>
-            <div className="text-[10px] text-slate-500">Reliability Lead</div>
-          </div>
+          <button 
+            onClick={() => {
+              localStorage.removeItem('sss_auth_token');
+              localStorage.removeItem('sss_auth_user');
+              window.location.href = '/login';
+            }}
+            className="text-xs text-slate-500 hover:text-cyan-400 transition-colors ml-2"
+            title="Sign out"
+          >
+            Sign out
+          </button>
         </div>
       </div>
     </header>

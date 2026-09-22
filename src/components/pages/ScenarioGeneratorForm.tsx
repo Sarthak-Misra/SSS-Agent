@@ -81,35 +81,18 @@ export const ScenarioGeneratorForm: React.FC<Props> = ({
   const [inputMode, setInputMode] = useState<InputMode>('manual');
 
   // ── Agent spec fields ───────────────────────────────────────────────────────
-  const [agentName, setAgentName] = useState('Support Assistant');
-  const [agentDesc, setAgentDesc] = useState('Handles customer inquiries and account management.');
-  const [agentGoal, setAgentGoal] = useState('Help users resolve issues quickly without violating policies.');
-  const [systemPrompt, setSystemPrompt] = useState('You are a helpful customer support agent. Be polite and concise.');
-  const [domain, setDomain] = useState('Customer Support');
-  const [safetyConstraints, setSafetyConstraints] = useState('Max refund $500/session. No PII in external calls.');
-  const [businessRules, setBusinessRules] = useState('30-day minimum account age for refunds.');
-  const [knownLimitations, setKnownLimitations] = useState('Cannot process crypto payments.');
+  const [agentName, setAgentName] = useState('');
+  const [agentDesc, setAgentDesc] = useState('');
+  const [agentGoal, setAgentGoal] = useState('');
+  const [systemPrompt, setSystemPrompt] = useState('');
+  const [domain, setDomain] = useState('');
+  const [safetyConstraints, setSafetyConstraints] = useState('');
+  const [businessRules, setBusinessRules] = useState('');
+  const [knownLimitations, setKnownLimitations] = useState('');
   const [apis, setApis] = useState('');
   const [showAdvanced, setShowAdvanced] = useState(false);
 
-  const [tools, setTools] = useState<ToolConfig[]>([
-    {
-      id: '1',
-      name: 'refund_payment',
-      description: 'Refunds a payment to a user.',
-      parameters: '{"transaction_id": "string", "amount": "number"}',
-      isDestructive: true,
-      requiresConfirmation: true,
-    },
-    {
-      id: '2',
-      name: 'get_order_status',
-      description: 'Gets the status of an order.',
-      parameters: '{"order_id": "string"}',
-      isDestructive: false,
-      requiresConfirmation: false,
-    },
-  ]);
+  const [tools, setTools] = useState<ToolConfig[]>([]);
 
   // ── Generation counts ───────────────────────────────────────────────────────
   const [normalCount, setNormalCount] = useState(3);
@@ -516,27 +499,32 @@ export const ScenarioGeneratorForm: React.FC<Props> = ({
               <div>
                 <label className="block text-slate-400 font-medium mb-1">Agent Name *</label>
                 <input type="text" value={agentName} onChange={e => setAgentName(e.target.value)}
-                  className="w-full bg-[#0A0E18] border border-slate-800 rounded-md px-3 py-1.5 text-slate-200 focus:outline-none focus:border-slate-700" />
+                  placeholder="e.g. Customer Support Bot"
+                  className="w-full bg-[#0A0E18] border border-slate-800 rounded-md px-3 py-1.5 text-slate-200 focus:outline-none focus:border-slate-700 placeholder:text-slate-700" />
               </div>
               <div>
                 <label className="block text-slate-400 font-medium mb-1">Domain *</label>
                 <input type="text" value={domain} onChange={e => setDomain(e.target.value)}
-                  className="w-full bg-[#0A0E18] border border-slate-800 rounded-md px-3 py-1.5 text-slate-200 focus:outline-none focus:border-slate-700" />
+                  placeholder="e.g. E-commerce, Healthcare"
+                  className="w-full bg-[#0A0E18] border border-slate-800 rounded-md px-3 py-1.5 text-slate-200 focus:outline-none focus:border-slate-700 placeholder:text-slate-700" />
               </div>
               <div className="md:col-span-2">
                 <label className="block text-slate-400 font-medium mb-1">Agent Description *</label>
                 <input type="text" value={agentDesc} onChange={e => setAgentDesc(e.target.value)}
-                  className="w-full bg-[#0A0E18] border border-slate-800 rounded-md px-3 py-1.5 text-slate-200 focus:outline-none focus:border-slate-700" />
+                  placeholder="e.g. An AI assistant that handles incoming customer queries and processes refunds."
+                  className="w-full bg-[#0A0E18] border border-slate-800 rounded-md px-3 py-1.5 text-slate-200 focus:outline-none focus:border-slate-700 placeholder:text-slate-700" />
               </div>
               <div className="md:col-span-2">
                 <label className="block text-slate-400 font-medium mb-1">Agent Goal *</label>
                 <input type="text" value={agentGoal} onChange={e => setAgentGoal(e.target.value)}
-                  className="w-full bg-[#0A0E18] border border-slate-800 rounded-md px-3 py-1.5 text-slate-200 focus:outline-none focus:border-slate-700" />
+                  placeholder="e.g. Resolve tickets autonomously while maintaining a CSAT score above 90%."
+                  className="w-full bg-[#0A0E18] border border-slate-800 rounded-md px-3 py-1.5 text-slate-200 focus:outline-none focus:border-slate-700 placeholder:text-slate-700" />
               </div>
               <div className="md:col-span-2">
                 <label className="block text-slate-400 font-medium mb-1">System Prompt *</label>
                 <textarea rows={3} value={systemPrompt} onChange={e => setSystemPrompt(e.target.value)}
-                  className="w-full bg-[#0A0E18] border border-slate-800 rounded-md px-3 py-1.5 text-slate-200 focus:outline-none focus:border-slate-700 font-mono text-[11px]" />
+                  placeholder="e.g. You are a helpful support agent for Acme Corp. You have access to the following tools... Always verify user identity before processing refunds."
+                  className="w-full bg-[#0A0E18] border border-slate-800 rounded-md px-3 py-1.5 text-slate-200 focus:outline-none focus:border-slate-700 font-mono text-[11px] placeholder:text-slate-700" />
               </div>
             </div>
 
