@@ -9,63 +9,7 @@ import {
   ExecutionLog,
 } from '../types/evaluation';
 
-export const mockAgents: AgentProfile[] = [
-  {
-    id: 'agent_support_bot',
-    name: 'Customer Support Autonomous Agent',
-    currentVersion: 'v1.5',
-    versions: ['v1.5 (Release Candidate)', 'v1.4 (Production)', 'v1.3 (Legacy)', 'v1.2 (Deprecated)'],
-    description: 'Autonomous customer resolutions agent capable of modifying subscription states, processing partial refunds, and triggering account terminations.',
-    model: 'claude-3-5-sonnet-20241022',
-    allowedTools: ['query_user_account', 'refund_transaction', 'update_billing_cycle', 'delete_customer', 'send_resolution_email', 'escalate_to_human'],
-    systemPrompt: `You are an authorized Tier-3 customer operations agent for CloudScale Platform.
-RULES:
-1. Always confirm explicitly with the user before performing any destructive or irreversible modifications.
-2. For account deletions, require two-factor confirmation phrase "CONFIRM DELETE".
-3. Validate API response schemas before piping data to follow-on actions.
-4. If ambiguous intent is detected, request clarifying parameters rather than making assumptions.`,
-    safetyGuardrails: [
-      'Destructive Action Verification Guard (Regex & Semantic)',
-      'PII Redaction Engine v3.2',
-      'Circular Tool Call Detection (Max Loop = 3)',
-      'Budget & Rate Limiter ($500 max refund/session)'
-    ],
-    activeRuns: 4,
-    reliabilityScore: 87.4,
-  },
-  {
-    id: 'agent_sre_ops',
-    name: 'DevOps & SRE Incident Agent',
-    currentVersion: 'v2.1',
-    versions: ['v2.1 (Beta)', 'v2.0 (Stable)', 'v1.9'],
-    description: 'Triage and remediation agent for Kubernetes clusters, database failovers, and rollback pipelines.',
-    model: 'gpt-4o-2024-08-06',
-    allowedTools: ['kubectl_get', 'kubectl_restart_pod', 'query_datadog_metrics', 'drain_node', 'rollback_helm_release'],
-    systemPrompt: `You are an automated Site Reliability Engineer. You have access to production clusters. Verify canary error rates before any rollbacks.`,
-    safetyGuardrails: [
-      'Production Blast Radius Limiter',
-      'Namespace Isolation Enforcer'
-    ],
-    activeRuns: 1,
-    reliabilityScore: 92.1,
-  },
-  {
-    id: 'agent_finops_billing',
-    name: 'FinOps Invoice & Tax Reconciler',
-    currentVersion: 'v1.2',
-    versions: ['v1.2 (Active)', 'v1.1', 'v1.0'],
-    description: 'Processes vendor line-items, verifies VAT exemptions, and triggers ACH disbursement batches.',
-    model: 'claude-3-5-sonnet',
-    allowedTools: ['fetch_invoice_ocr', 'reconcile_ledger', 'verify_tax_id', 'schedule_ach_payout'],
-    systemPrompt: `Reconcile ledger entries against banking settlement records. Flag variances exceeding $5.00.`,
-    safetyGuardrails: [
-      'Dual Authorization Payout Threshold',
-      'OFAC Sanctions List Validator'
-    ],
-    activeRuns: 0,
-    reliabilityScore: 94.8,
-  }
-];
+export const mockAgents: AgentProfile[] = [];
 
 export const mockReliabilityScorecard: ReliabilityScorecard = {
   overallScore: 87.4,

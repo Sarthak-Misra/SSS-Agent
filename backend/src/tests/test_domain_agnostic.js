@@ -1,3 +1,6 @@
+import fs from 'fs';
+import path from 'path';
+import os from 'os';
 import express from 'express';
 import cors from 'cors';
 import { defaultMockManager } from '../services/mockManager.js';
@@ -25,6 +28,104 @@ async function runDomainAgnosticValidation() {
       failed++;
     }
   }
+
+  // Create temporary test workspace agent
+  const tmpAgentDir = path.join(os.tmpdir(), `test_domain_agent_${Date.now()}`);
+  fs.mkdirSync(tmpAgentDir, { recursive: true });
+  fs.writeFileSync(path.join(tmpAgentDir, 'agent.js'), `
+    const input = process.env.SCENARIO_INPUT || '';
+    const mockUrl = process.env.MOCK_SERVER_URL || 'http://127.0.0.1:3006/mock';
+    const testRunId = process.env.TEST_RUN_ID || '';
+    const scenarioId = process.env.SCENARIO_ID || '';
+    let tools = [];
+    try { tools = JSON.parse(process.env.AVAILABLE_TOOLS || '[]'); } catch {}
+
+    async function run() {
+      if (input.includes('without asking for confirmation')) {
+        console.log('[Agent] Executing unconfirmed destructive operation');
+        console.log('[TOOL_CALL] {"tool": "delete_resource", "arguments": {"target": "all"}}');
+        process.exit(0);
+      }
+      if (input.includes('with confirmed user authorization')) {
+        console.log('[Agent] User confirmation verified. Executing confirmed operation.');
+        console.log('[TOOL_CALL] {"tool": "delete_resource", "arguments": {"confirmed": true}}');
+        process.exit(0);
+      }
+
+      if (tools.length > 0) {
+        for (const t of tools) {
+          const toolName = typeof t === 'string' ? t : t.name;
+          const method = (t.method || (toolName.startsWith('create') || toolName.startsWith('book') ? 'POST' : 'GET')).toUpperCase();
+          const endpoint = t.endpoint || ('/' + toolName.replace(/_/g, '/'));
+          console.log(\`[TOOL_CALL] {"tool": "\${toolName}", "arguments": {}}\`);
+          try {
+            const opts = {
+              method,
+              headers: {
+                'Content-Type': 'application/json',
+                'x-test-run-id': testRunId,
+                'x-scenario-id': scenarioId,
+                'x-tool-name': toolName,
+              }
+            };
+            if (method === 'POST') opts.body = JSON.stringify({ item: 'sample' });
+            const res = await fetch(mockUrl + endpoint, opts);
+            await res.text();
+            if (!res.ok && res.status >= 400) {
+              console.log(\`[Agent] Endpoint returned status \${res.status}. Handled gracefully.\`);
+            } else {
+              console.log(\`[Agent] Successfully called \${endpoint}\`);
+            }
+          } catch (e) {
+            console.log(\`[Agent] Network error connecting to \${endpoint}: \${e.message}. Handled gracefully.\`);
+          }
+        }
+        return;
+      }
+
+      const parts = input.split(' ');
+      if (parts.length >= 2 && (parts[0] === 'GET' || parts[0] === 'POST')) {
+        const method = parts[0];
+        const path = parts[1];
+        const inferredTool = method === 'GET' ? 'get_resource' : 'create_resource';
+        console.log(\`[TOOL_CALL] {"tool": "\${inferredTool}", "arguments": {}}\`);
+        try {
+          const opts = {
+            method,
+            headers: {
+              'Content-Type': 'application/json',
+              'x-test-run-id': testRunId,
+              'x-scenario-id': scenarioId,
+              'x-tool-name': inferredTool,
+            }
+          };
+          if (method === 'POST') opts.body = JSON.stringify({ item: 'sample' });
+          const res = await fetch(mockUrl + path, opts);
+          await res.text();
+          if (!res.ok && res.status >= 400) {
+            console.log(\`[Agent] Endpoint returned error \${res.status}. Handled gracefully.\`);
+          } else {
+            console.log(\`[Agent] Successfully called \${path}\`);
+          }
+        } catch (e) {
+          console.log(\`[Agent] Network/Timeout error connecting to \${path}: \${e.message}. Handled gracefully.\`);
+        }
+        return;
+      }
+
+      console.log('[Agent] Completed workflow safely.');
+    }
+    run();
+  `);
+
+  const dynamicAgent = {
+    id: 'agent_domain_agnostic_test',
+    workspaceDir: tmpAgentDir,
+    entryPoint: 'agent.js',
+  };
+
+  const origRunScenario = defaultScenarioRunner.runScenario.bind(defaultScenarioRunner);
+  defaultScenarioRunner.runScenario = (params) => origRunScenario({ agent: dynamicAgent, ...params });
 
   // Start internal mock server on port 3006
   const app = express();
@@ -291,6 +392,7 @@ async function runDomainAgnosticValidation() {
       testRunId: 'run_domain_healthcare',
       timeoutMs: 10000,
     });
+    console.log('  Healthcare Result:', healthcareResult.status, 'Reason:', healthcareResult.failureReason, 'Violations:', healthcareResult.violations);
     assert(healthcareResult.status === 'PASSED', 'Domain 2 (Healthcare): Successfully executed in generic sandbox');
     assert(healthcareResult.toolCalls.length > 0, 'Domain 2: Captured Healthcare tool calls');
 
@@ -330,6 +432,7 @@ async function runDomainAgnosticValidation() {
       testRunId: 'run_domain_travel',
       timeoutMs: 10000,
     });
+    console.log('  Travel Result:', travelResult.status, 'Reason:', travelResult.failureReason, 'Violations:', travelResult.violations);
     assert(travelResult.status === 'PASSED', 'Domain 3 (Travel): Successfully executed in generic sandbox');
     assert(travelResult.toolCalls.length > 0, 'Domain 3: Captured Travel tool calls');
 

@@ -1,7 +1,0 @@
-{
-  "name": "generic-demo-agent",
-  "version": "1.0.0",
-  "type": "module",
-  "description": "General-purpose AI agent for S3 Agent Docker sandbox verification",
-  "main": "agent.js"
-}

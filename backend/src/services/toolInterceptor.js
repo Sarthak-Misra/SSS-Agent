@@ -191,7 +191,10 @@ class ToolInterceptor {
     // Pattern 1: JSON line with tool definition
     const lines = stdout.split('\n');
     for (const line of lines) {
-      const trimmed = line.trim();
+      let trimmed = line.trim();
+      if (trimmed.startsWith('[TOOL_CALL]')) {
+        trimmed = trimmed.replace(/^\[TOOL_CALL\]\s*/i, '');
+      }
       if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
         try {
           const parsed = JSON.parse(trimmed);

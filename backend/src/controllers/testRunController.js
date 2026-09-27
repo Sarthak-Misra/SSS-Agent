@@ -1,8 +1,11 @@
+import fs from 'fs';
 import { TestRunRepository } from '../models/testRun.js';
 import { Agent, AgentVersion, TestScenario } from '../models/schema.js';
 import { defaultScenarioRunner } from '../services/scenarioRunner.js';
 import { defaultDockerService } from '../services/dockerService.js';
 import { isDatabaseConnected } from '../config/db.js';
+import { onboardedAgentsRegistry } from './agentController.js';
+import { RepoService } from '../services/repoService.js';
 
 // Active run controllers for cancellation
 const activeRunCancelTokens = new Map();
@@ -65,19 +68,11 @@ export const TestRunController = {
    * Creates a new TestRun and begins asynchronous execution.
    */
   async createTestRun(req, res) {
-    if (!isDatabaseConnected()) {
-      return res.status(503).json({
-        error: 'DATABASE_UNAVAILABLE',
-        code: 'DATABASE_UNAVAILABLE',
-        message: 'MongoDB Atlas is disconnected. Cannot persist or queue test runs.',
-      });
-    }
-
     try {
       const {
         agent = null,
-        agentId = (typeof agent === 'object' && agent?.name) ? agent.name : 'agent_support_bot',
-        agentName = (typeof agent === 'object' && agent?.name) ? agent.name : 'Autonomous Agent',
+        agentId = (typeof agent === 'object' && (agent?.id || agent?.name)) ? (agent.id || agent.name) : null,
+        agentName = (typeof agent === 'object' && agent?.name) ? agent.name : null,
         agentVersion = (typeof agent === 'object' && agent?.version) ? agent.version : 'v1.0',
         tools = [],
         mockServices = null,
@@ -85,6 +80,53 @@ export const TestRunController = {
         scenarioIds = [],
         scenarios = [],
       } = req.body || {};
+
+      // Resolve full agent configuration before queuing run
+      const targetAgentId = (agent && typeof agent === 'object') ? (agent.id || agent.agentId || agent._id) : agentId;
+      const targetAgentName = (agent && typeof agent === 'object') ? (agent.name || agent.repoUrl) : agentName;
+      const targetRepoUrl = (agent && typeof agent === 'object') ? (agent.repoUrl || null) : null;
+
+      // 1. Check in-memory onboarded registry first
+      let fullAgent = (targetAgentId ? onboardedAgentsRegistry.get(targetAgentId) : null) ||
+                      (targetAgentName ? onboardedAgentsRegistry.get(targetAgentName) : null) ||
+                      (targetRepoUrl ? onboardedAgentsRegistry.get(targetRepoUrl) : null);
+
+      if (fullAgent && (fullAgent.status === 'CONFIGURATION_REQUIRED' || fullAgent.manifest?.status === 'CONFIGURATION_REQUIRED')) {
+        const suppliedEnv = req.body.environment || req.body.env || {};
+        const combinedEnv = { ...(fullAgent.environment || {}), ...suppliedEnv };
+        const envRequirements = fullAgent.manifest?.envRequirements || [];
+        const stillMissing = [];
+        for (const reqVar of envRequirements) {
+          if (reqVar.required && !reqVar.defaultable) {
+            if (combinedEnv[reqVar.name] === undefined || combinedEnv[reqVar.name] === '') {
+              stillMissing.push(reqVar.name);
+            }
+          }
+        }
+        if (stillMissing.length > 0 || (fullAgent.status === 'CONFIGURATION_REQUIRED' && Object.keys(suppliedEnv).length === 0)) {
+          const missingVars = stillMissing.length > 0 ? stillMissing : (fullAgent.manifest?.missingVariables || fullAgent.missingVariables || []);
+          return res.status(400).json({
+            error: 'CONFIGURATION_REQUIRED',
+            status: 'CONFIGURATION_REQUIRED',
+            missingVariables: missingVars,
+            message: `Agent requires configuration of environment variables before running tests: ${missingVars.join(', ')}`,
+          });
+        }
+      }
+
+      if (!isDatabaseConnected()) {
+        if (!fullAgent && (!agent || typeof agent !== 'object' || !agent.workspaceDir)) {
+          return res.status(400).json({
+            error: 'NO_AGENT_ONBOARDED',
+            message: 'No agent has been onboarded for this test run.',
+          });
+        }
+        return res.status(503).json({
+          error: 'DATABASE_UNAVAILABLE',
+          code: 'DATABASE_UNAVAILABLE',
+          message: 'MongoDB Atlas is disconnected. Cannot persist or queue test runs.',
+        });
+      }
 
       // Resolve scenarios to run
       let scenariosToRun = scenarios;
@@ -129,11 +171,159 @@ export const TestRunController = {
 
       const totalScenarios = scenariosToRun.length;
 
+      // 2. Check MongoDB Atlas if not in memory
+      if (!fullAgent && isDatabaseConnected()) {
+        try {
+          let dbAgent = null;
+          if (targetAgentId && /^[0-9a-fA-F]{24}$/.test(targetAgentId)) {
+            dbAgent = await Agent.findById(targetAgentId).lean().catch(() => null);
+          }
+          if (!dbAgent && targetAgentName) {
+            dbAgent = await Agent.findOne({ name: targetAgentName }).lean().catch(() => null);
+          }
+          if (!dbAgent && targetRepoUrl) {
+            dbAgent = await Agent.findOne({ repoUrl: targetRepoUrl }).lean().catch(() => null);
+          }
+          if (!dbAgent && targetAgentId) {
+            dbAgent = await Agent.findOne({ name: targetAgentId }).lean().catch(() => null);
+          }
+
+          if (dbAgent) {
+            const dbVersion = await AgentVersion.findOne({ agentId: dbAgent._id }).sort({ createdAt: -1 }).lean().catch(() => null);
+            fullAgent = {
+              id: dbAgent._id.toString(),
+              name: dbAgent.name,
+              version: dbVersion?.version || agentVersion,
+              runtime: dbAgent.runtime || dbVersion?.manifest?.runtime,
+              framework: dbAgent.framework || dbVersion?.manifest?.framework,
+              entryPoint: dbAgent.entryPoint || dbVersion?.manifest?.entryPoint,
+              startCommand: dbAgent.startCommand || dbVersion?.manifest?.startCommand,
+              buildCommand: dbAgent.buildCommand || dbVersion?.manifest?.buildCommand,
+              repoUrl: dbAgent.repoUrl,
+              branch: dbAgent.branch || 'main',
+              workspaceDir: dbAgent.workspaceDir,
+              workspaceId: dbAgent.workspaceId,
+              dir: dbAgent.workspaceDir,
+              workingDirectory: dbAgent.workspaceDir,
+              source: dbAgent.source || (dbAgent.repoUrl ? 'GitHub' : 'repository'),
+              agentType: dbAgent.agentType || 'repository',
+              isTrustedFixture: false,
+              manifest: dbVersion?.manifest || dbAgent.manifest,
+              tools: (dbVersion?.tools && dbVersion.tools.length > 0) ? dbVersion.tools : tools,
+            };
+          }
+        } catch (dbErr) {
+          console.warn('[testRunController] DB agent resolution error:', dbErr.message);
+        }
+      }
+
+      // Check if any agent exists
+      if (!fullAgent && (!agent || typeof agent !== 'object' || !agent.workspaceDir)) {
+        return res.status(400).json({
+          error: 'NO_AGENT_ONBOARDED',
+          message: 'No agent has been onboarded for this test run.',
+        });
+      }
+
+      // 3. Assemble resolvedAgent with all fields merged
+      let resolvedAgent = {
+        ...(fullAgent || {}),
+        ...(agent && typeof agent === 'object' ? agent : {}),
+      };
+
+      if (!resolvedAgent.id) resolvedAgent.id = targetAgentId || 'agent_repository';
+      if (!resolvedAgent.name) resolvedAgent.name = targetAgentName || 'Repository Agent';
+      if (!resolvedAgent.version) resolvedAgent.version = agentVersion || 'v1.0';
+      if (fullAgent?.workspaceDir && !resolvedAgent.workspaceDir) {
+        resolvedAgent.workspaceDir = fullAgent.workspaceDir;
+        resolvedAgent.dir = fullAgent.workspaceDir;
+        resolvedAgent.workingDirectory = fullAgent.workspaceDir;
+      }
+      if (fullAgent?.workspaceId && !resolvedAgent.workspaceId) {
+        resolvedAgent.workspaceId = fullAgent.workspaceId;
+      }
+      if (fullAgent?.startCommand && !resolvedAgent.startCommand) {
+        resolvedAgent.startCommand = fullAgent.startCommand;
+      }
+      if (fullAgent?.entryPoint && !resolvedAgent.entryPoint) {
+        resolvedAgent.entryPoint = fullAgent.entryPoint;
+      }
+      if (fullAgent?.repoUrl && !resolvedAgent.repoUrl) {
+        resolvedAgent.repoUrl = fullAgent.repoUrl;
+      }
+      if (fullAgent?.source && !resolvedAgent.source) {
+        resolvedAgent.source = fullAgent.source;
+      }
+
+      // 4. Verify workspace exists on disk; re-clone if missing
+      const isGitHub = !!(resolvedAgent.repoUrl || resolvedAgent.source === 'GitHub' || (typeof resolvedAgent.name === 'string' && resolvedAgent.name.includes('/')));
+      if (isGitHub) {
+        resolvedAgent.source = 'GitHub';
+        resolvedAgent.isTrustedFixture = false;
+        resolvedAgent.agentType = 'repository';
+
+        if ((!resolvedAgent.workspaceDir || !fs.existsSync(resolvedAgent.workspaceDir)) && resolvedAgent.repoUrl) {
+          console.log(`[testRunController] Workspace missing on disk for GitHub agent ${resolvedAgent.name}; re-cloning ${resolvedAgent.repoUrl}...`);
+          try {
+            const reclone = await RepoService.cloneRepo(resolvedAgent.repoUrl, { branch: resolvedAgent.branch });
+            resolvedAgent.workspaceDir = reclone.targetDir;
+            resolvedAgent.workspaceId = reclone.workspaceId;
+            resolvedAgent.dir = reclone.targetDir;
+            resolvedAgent.workingDirectory = reclone.targetDir;
+            onboardedAgentsRegistry.set(resolvedAgent.id, resolvedAgent);
+            onboardedAgentsRegistry.set(resolvedAgent.name, resolvedAgent);
+          } catch (recloneErr) {
+            console.error('[testRunController] Failed to re-clone workspace for GitHub agent:', recloneErr.message);
+          }
+        }
+      }
+
+      if (!resolvedAgent.workspaceDir || !fs.existsSync(resolvedAgent.workspaceDir)) {
+        return res.status(400).json({
+          error: 'NO_AGENT_ONBOARDED',
+          message: 'No agent has been onboarded for this test run.',
+        });
+      }
+
+      // Check if agent requires environment configuration
+      const suppliedEnv = req.body.environment || req.body.env || {};
+      const combinedEnv = {
+        ...(resolvedAgent.environment || {}),
+        ...suppliedEnv,
+      };
+
+      const envRequirements = resolvedAgent.manifest?.envRequirements || [];
+      const stillMissing = [];
+      for (const reqVar of envRequirements) {
+        if (reqVar.required && !reqVar.defaultable) {
+          if (combinedEnv[reqVar.name] === undefined || combinedEnv[reqVar.name] === '') {
+            stillMissing.push(reqVar.name);
+          }
+        }
+      }
+
+      if (stillMissing.length > 0 || (resolvedAgent.status === 'CONFIGURATION_REQUIRED' && Object.keys(suppliedEnv).length === 0)) {
+        const missingVars = stillMissing.length > 0 ? stillMissing : (resolvedAgent.manifest?.missingVariables || resolvedAgent.missingVariables || []);
+        return res.status(400).json({
+          error: 'CONFIGURATION_REQUIRED',
+          status: 'CONFIGURATION_REQUIRED',
+          missingVariables: missingVars,
+          message: `Agent requires configuration of environment variables before running tests: ${missingVars.join(', ')}`,
+        });
+      }
+
+      // Merge environment variables into resolved agent for this test run
+      resolvedAgent.environment = combinedEnv;
+      if (resolvedAgent.status === 'CONFIGURATION_REQUIRED' && stillMissing.length === 0) {
+        resolvedAgent.status = 'READY';
+        if (resolvedAgent.manifest) resolvedAgent.manifest.status = 'READY';
+      }
+
       // Create queued test run record in MongoDB Atlas
       const testRun = await TestRunRepository.create({
-        agentId,
-        agentName,
-        agentVersion,
+        agentId: resolvedAgent.id,
+        agentName: resolvedAgent.name,
+        agentVersion: resolvedAgent.version || 'v1.0',
         scenarioId: scenariosToRun.length > 1 ? 'batch' : (scenariosToRun[0]?.id || 'SCN-001'),
         scenarioTitle: scenariosToRun.length > 1 ? `Batch Test Run (${totalScenarios} Scenarios)` : (scenariosToRun[0]?.title || 'Single Scenario'),
         status: 'QUEUED',
@@ -148,34 +338,6 @@ export const TestRunController = {
         logs: [],
         createdAt: new Date().toISOString(),
       });
-
-      // Launch background execution without blocking HTTP response
-      let resolvedAgent = agent;
-      if (!resolvedAgent) {
-        let dbAgent = null;
-        if (agentId && /^[0-9a-fA-F]{24}$/.test(agentId)) {
-          dbAgent = await Agent.findById(agentId).lean().catch(() => null);
-        }
-        if (!dbAgent && agentId) {
-          dbAgent = await Agent.findOne({ name: agentId }).lean().catch(() => null);
-        }
-        if (dbAgent) {
-          const dbVersion = await AgentVersion.findOne({ agentId: dbAgent._id }).sort({ createdAt: -1 }).lean().catch(() => null);
-          resolvedAgent = {
-            id: dbAgent._id.toString(),
-            name: dbAgent.name,
-            version: dbVersion?.version || agentVersion,
-            runtime: dbAgent.runtime || dbVersion?.manifest?.runtime,
-            framework: dbAgent.framework || dbVersion?.manifest?.framework,
-            entryPoint: dbAgent.entryPoint || dbVersion?.manifest?.entryPoint,
-            repoUrl: dbAgent.repoUrl,
-            manifest: dbVersion?.manifest || dbAgent.manifest,
-            tools: (dbVersion?.tools && dbVersion.tools.length > 0) ? dbVersion.tools : tools,
-          };
-        } else {
-          resolvedAgent = { id: agentId, name: agentName, version: agentVersion, tools };
-        }
-      }
 
       TestRunController._executeRunAsync(testRun.id, scenariosToRun, mockServices || mockConfig, { agent: resolvedAgent, tools });
 

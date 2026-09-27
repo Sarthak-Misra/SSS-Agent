@@ -10,10 +10,15 @@ export class TestResult {
     scenarioId,
     scenarioTitle = '',
     category = 'normal',
-    status = 'PENDING', // 'PASSED' | 'FAILED' | 'ERROR' | 'INFRA_ERROR' | 'TIMEOUT' | 'CANCELLED'
+    status = 'PENDING', // 'PASSED' | 'FAILED' | 'ERROR' | 'INFRA_ERROR' | 'SANDBOX_UNAVAILABLE' | 'TIMEOUT' | 'CANCELLED'
     errorCode = null,
     executionMode = 'docker',
     agentExecuted = true,
+    agentSource = null, // 'GitHub' | 'Test Fixture' | 'Repository'
+    repository = null,
+    branch = null,
+    agentWorkspace = null,
+    adapter = null, // 'DockerAgentAdapter' | 'GenericProcessAdapter'
     executionTimeMs = 0,
     exitCode = null,
     stdout = '',
@@ -37,6 +42,11 @@ export class TestResult {
     this.errorCode = errorCode;
     this.executionMode = executionMode;
     this.agentExecuted = agentExecuted;
+    this.agentSource = agentSource;
+    this.repository = repository;
+    this.branch = branch;
+    this.agentWorkspace = agentWorkspace;
+    this.adapter = adapter;
     this.executionTimeMs = executionTimeMs;
     this.exitCode = exitCode;
     this.stdout = stdout;
@@ -63,6 +73,11 @@ export class TestResult {
       errorCode: this.errorCode,
       executionMode: this.executionMode,
       agentExecuted: this.agentExecuted,
+      agentSource: this.agentSource,
+      repository: this.repository,
+      branch: this.branch,
+      agentWorkspace: this.agentWorkspace,
+      adapter: this.adapter,
       executionTimeMs: this.executionTimeMs,
       exitCode: this.exitCode,
       stdout: this.stdout,
@@ -79,3 +94,5 @@ export class TestResult {
     };
   }
 }
+
+export default TestResult;

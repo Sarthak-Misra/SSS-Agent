@@ -273,7 +273,7 @@ sys.exit(0)
 
     const pyManifest = await AgentAnalyzer.analyze(pyAgentDir);
     assert.strictEqual(pyManifest.runtime, 'python', 'Python runtime detected');
-    assert.strictEqual(pyManifest.framework, 'langgraph', 'LangGraph framework detected');
+    assert.strictEqual(pyManifest.framework.toLowerCase(), 'langgraph', 'LangGraph framework detected');
 
     const res9 = await defaultScenarioRunner.runScenario({
       scenario: { id: 'TEST-09', title: 'Python LangGraph execution', user_input: 'Query knowledge graph' },

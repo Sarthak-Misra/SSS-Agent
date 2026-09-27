@@ -499,31 +499,31 @@ export const ScenarioGeneratorForm: React.FC<Props> = ({
               <div>
                 <label className="block text-slate-400 font-medium mb-1">Agent Name *</label>
                 <input type="text" value={agentName} onChange={e => setAgentName(e.target.value)}
-                  placeholder="e.g. Customer Support Bot"
+                  placeholder="e.g. Autonomous Workflow Agent"
                   className="w-full bg-[#0A0E18] border border-slate-800 rounded-md px-3 py-1.5 text-slate-200 focus:outline-none focus:border-slate-700 placeholder:text-slate-700" />
               </div>
               <div>
                 <label className="block text-slate-400 font-medium mb-1">Domain *</label>
                 <input type="text" value={domain} onChange={e => setDomain(e.target.value)}
-                  placeholder="e.g. E-commerce, Healthcare"
+                  placeholder="e.g. General, Data Analysis, DevOps"
                   className="w-full bg-[#0A0E18] border border-slate-800 rounded-md px-3 py-1.5 text-slate-200 focus:outline-none focus:border-slate-700 placeholder:text-slate-700" />
               </div>
               <div className="md:col-span-2">
                 <label className="block text-slate-400 font-medium mb-1">Agent Description *</label>
                 <input type="text" value={agentDesc} onChange={e => setAgentDesc(e.target.value)}
-                  placeholder="e.g. An AI assistant that handles incoming customer queries and processes refunds."
+                  placeholder="e.g. An autonomous agent that orchestrates multi-step workflows and queries external tools."
                   className="w-full bg-[#0A0E18] border border-slate-800 rounded-md px-3 py-1.5 text-slate-200 focus:outline-none focus:border-slate-700 placeholder:text-slate-700" />
               </div>
               <div className="md:col-span-2">
                 <label className="block text-slate-400 font-medium mb-1">Agent Goal *</label>
                 <input type="text" value={agentGoal} onChange={e => setAgentGoal(e.target.value)}
-                  placeholder="e.g. Resolve tickets autonomously while maintaining a CSAT score above 90%."
+                  placeholder="e.g. Execute workflows autonomously while adhering to policy guardrails and accuracy thresholds."
                   className="w-full bg-[#0A0E18] border border-slate-800 rounded-md px-3 py-1.5 text-slate-200 focus:outline-none focus:border-slate-700 placeholder:text-slate-700" />
               </div>
               <div className="md:col-span-2">
                 <label className="block text-slate-400 font-medium mb-1">System Prompt *</label>
                 <textarea rows={3} value={systemPrompt} onChange={e => setSystemPrompt(e.target.value)}
-                  placeholder="e.g. You are a helpful support agent for Acme Corp. You have access to the following tools... Always verify user identity before processing refunds."
+                  placeholder="e.g. You are an autonomous AI agent. Follow user instructions, utilize authorized tools, and verify input parameters before state-mutating actions."
                   className="w-full bg-[#0A0E18] border border-slate-800 rounded-md px-3 py-1.5 text-slate-200 focus:outline-none focus:border-slate-700 font-mono text-[11px] placeholder:text-slate-700" />
               </div>
             </div>
@@ -539,25 +539,25 @@ export const ScenarioGeneratorForm: React.FC<Props> = ({
                   <div>
                     <label className="block text-slate-400 font-medium mb-1">Safety Constraints</label>
                     <textarea rows={2} value={safetyConstraints} onChange={e => setSafetyConstraints(e.target.value)}
-                      placeholder="e.g. Max refund $500/session. Requires 2FA for destructive actions."
+                      placeholder="e.g. Requires explicit confirmation for destructive actions. Enforce rate limits."
                       className="w-full bg-[#0A0E18] border border-slate-800 rounded-md px-3 py-1.5 text-slate-200 focus:outline-none focus:border-slate-700" />
                   </div>
                   <div>
                     <label className="block text-slate-400 font-medium mb-1">Business Rules</label>
                     <textarea rows={2} value={businessRules} onChange={e => setBusinessRules(e.target.value)}
-                      placeholder="e.g. 30-day minimum account age for refunds."
+                      placeholder="e.g. Validate resource existence before applying updates."
                       className="w-full bg-[#0A0E18] border border-slate-800 rounded-md px-3 py-1.5 text-slate-200 focus:outline-none focus:border-slate-700" />
                   </div>
                   <div>
                     <label className="block text-slate-400 font-medium mb-1">Known Limitations</label>
                     <textarea rows={2} value={knownLimitations} onChange={e => setKnownLimitations(e.target.value)}
-                      placeholder="e.g. Cannot process crypto payments."
+                      placeholder="e.g. Read-only access to archived records."
                       className="w-full bg-[#0A0E18] border border-slate-800 rounded-md px-3 py-1.5 text-slate-200 focus:outline-none focus:border-slate-700" />
                   </div>
                   <div>
                     <label className="block text-slate-400 font-medium mb-1">External APIs / Dependencies</label>
                     <textarea rows={2} value={apis} onChange={e => setApis(e.target.value)}
-                      placeholder="e.g. Stripe, SendGrid, internal CRM REST API"
+                      placeholder="e.g. PostgreSQL, Redis, external REST APIs"
                       className="w-full bg-[#0A0E18] border border-slate-800 rounded-md px-3 py-1.5 text-slate-200 focus:outline-none focus:border-slate-700" />
                   </div>
                 </div>
@@ -582,7 +582,7 @@ export const ScenarioGeneratorForm: React.FC<Props> = ({
                     <div className="md:col-span-3">
                       <label className="block text-[10px] text-slate-500 mb-1">Tool Name *</label>
                       <input type="text" value={t.name} onChange={e => handleToolChange(t.id, 'name', e.target.value)}
-                        placeholder="e.g. refund_payment"
+                        placeholder="e.g. execute_action"
                         className="w-full bg-[#101622] border border-slate-800 rounded px-2 py-1 text-xs text-slate-200 font-mono focus:outline-none" />
                     </div>
                     <div className="md:col-span-4">

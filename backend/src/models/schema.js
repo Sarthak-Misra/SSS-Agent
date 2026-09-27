@@ -24,11 +24,20 @@ const AgentSchema = new Schema({
   description: { type: String },
   domain: { type: String },
   repoUrl: { type: String },
+  branch: { type: String, default: 'main' },
   runtime: { type: String },
   framework: { type: String },
   entryPoint: { type: String },
+  buildCommand: { type: String },
+  startCommand: { type: String },
   isTrustedFixture: { type: Boolean, default: false },
   agentType: { type: String, enum: ['fixture', 'repository'], default: 'repository' },
+  source: { type: String, default: 'repository' }, // 'github', 'repository', 'fixture'
+  status: { type: String, default: 'READY' }, // REGISTERED, CLONING, CLONED, ANALYZING, ANALYZED, PREPARING, READY, FAILED
+  workspaceDir: { type: String },
+  workspaceId: { type: String },
+  onboardingLogs: { type: [String], default: [] },
+  errorMessage: { type: String },
   manifest: { type: Schema.Types.Mixed },
 }, { timestamps: true });
 

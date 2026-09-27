@@ -1,3 +1,4 @@
+import path from 'path';
 import { AgentAdapter } from './agentAdapter.js';
 
 /**
@@ -26,6 +27,8 @@ export class DockerAgentAdapter extends AgentAdapter {
     scenario,
     timeoutMs = 60000,
     entrypoint = null,
+    startCommand = null,
+    isGitHubAgent = false,
     mockServerUrl = 'http://127.0.0.1:3001/mock',
   }) {
     if (!this.dockerService || !await this.dockerService.isAvailable()) {
@@ -36,11 +39,25 @@ export class DockerAgentAdapter extends AgentAdapter {
     this.scenario = scenario;
     this.timeoutMs = timeoutMs;
     const effectiveEntrypoint = entrypoint || this.manifest?.entryPoint || 'agent.js';
+    const effectiveStartCommand = startCommand || this.manifest?.startCommand || null;
     const scenarioInput = scenario?.user_input || scenario?.description || scenario?.title || '';
 
-    const isPython = effectiveEntrypoint.endsWith('.py') || this.manifest?.runtime === 'python';
+    let relEntrypoint = effectiveEntrypoint;
+    if (this.workspaceDir && path.isAbsolute(relEntrypoint)) {
+      relEntrypoint = path.relative(this.workspaceDir, relEntrypoint).replace(/\\/g, '/');
+    } else {
+      relEntrypoint = relEntrypoint.replace(/\\/g, '/');
+    }
+
+    const isPython = relEntrypoint.endsWith('.py') || this.manifest?.runtime === 'python';
     const image = isPython ? 's3-agent-sandbox-python:latest' : 's3-agent-sandbox-node:latest';
-    const cmd = isPython ? ['python', effectiveEntrypoint] : ['node', effectiveEntrypoint];
+
+    let cmd;
+    if (effectiveStartCommand) {
+      cmd = ['sh', '-c', effectiveStartCommand];
+    } else {
+      cmd = isPython ? ['python', relEntrypoint] : ['node', relEntrypoint];
+    }
 
     const containerMockUrl = (mockServerUrl || 'http://host.docker.internal:3001/mock')
       .replace(/localhost/g, 'host.docker.internal')
@@ -50,15 +67,27 @@ export class DockerAgentAdapter extends AgentAdapter {
       `SCENARIO_INPUT=${scenarioInput}`,
       `TEST_RUN_ID=${testRunId}`,
       `SCENARIO_ID=${scenario?.id || 'SCN-001'}`,
-      `MOCK_SERVER_URL=${containerMockUrl}`,
-      `MOCK_REFUND_API_URL=${containerMockUrl}/refund`,
       `TOOLS=${JSON.stringify(scenario?.available_tools || this.manifest?.tools || [])}`,
       `MOCK_SERVICES=${JSON.stringify(this.manifest?.externalServices || {})}`,
-      `AGENT_ENTRYPOINT=${effectiveEntrypoint}`,
-      `SANDBOX_CONFIG=${JSON.stringify({ timeoutMs, isolation: 'gvisor-docker' })}`,
+      `AGENT_ENTRYPOINT=${relEntrypoint}`,
+      `SANDBOX_CONFIG=${JSON.stringify({ timeoutMs, isolation: 'container' })}`,
       `NODE_ENV=production`,
       `CI=true`,
     ];
+
+    if (!isGitHubAgent) {
+      env.push(`MOCK_SERVER_URL=${containerMockUrl}`);
+    } else if (mockServerUrl && mockServerUrl !== 'http://127.0.0.1:3001/mock') {
+      env.push(`MOCK_SERVER_URL=${containerMockUrl}`);
+    }
+
+    if (this.env && typeof this.env === 'object') {
+      for (const [k, v] of Object.entries(this.env)) {
+        if (v !== undefined && v !== null) {
+          env.push(`${k}=${v}`);
+        }
+      }
+    }
 
     const containerName = `s3-sandbox-${(scenario?.id || 'scn').replace(/[^a-zA-Z0-9_-]/g, '_')}-${Date.now().toString(36)}`;
 

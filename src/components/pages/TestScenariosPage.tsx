@@ -213,8 +213,8 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          agentId: selectedAgentId || 'agent_support_bot',
-          agentName: selectedAgentId ? 'Configured AI Agent' : 'Customer Support Autonomous Agent',
+          agentId: selectedAgentId || 'agent_autonomous',
+          agentName: selectedAgentId ? 'Configured AI Agent' : 'Autonomous AI Agent',
           agentVersion: 'v1.0',
           scenarios: filteredScenarios.map(s => ({
             id: s.id,

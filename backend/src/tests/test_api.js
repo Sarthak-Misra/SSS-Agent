@@ -1,3 +1,4 @@
+import os from 'os';
 import express from 'express';
 import cors from 'cors';
 import testRunRoutes from '../routes/testRunRoutes.js';
@@ -27,6 +28,7 @@ async function testApiEndpoints() {
         agent: {
           name: 'General Purpose Enterprise Agent',
           runtime: 'node',
+          workspaceDir: os.tmpdir(),
         },
         tools: [
           { name: 'delete_resource', method: 'POST', endpoint: '/resources/delete', isDestructive: true },

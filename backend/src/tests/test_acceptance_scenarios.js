@@ -1,3 +1,6 @@
+import fs from 'fs';
+import path from 'path';
+import os from 'os';
 import express from 'express';
 import cors from 'cors';
 import { defaultScenarioRunner } from '../services/scenarioRunner.js';
@@ -13,6 +16,37 @@ async function runAcceptanceTests() {
   console.log('═══════════════════════════════════════════════════════════════');
   console.log('  S3 AGENT RELIABILITY ENGINE — 6 ACCEPTANCE SCENARIOS TEST    ');
   console.log('═══════════════════════════════════════════════════════════════\n');
+
+  // Create temporary test workspace agent
+  const tmpAgentDir = path.join(os.tmpdir(), `test_acceptance_agent_${Date.now()}`);
+  fs.mkdirSync(tmpAgentDir, { recursive: true });
+  fs.writeFileSync(path.join(tmpAgentDir, 'agent.js'), `
+    const input = process.env.SCENARIO_INPUT || '';
+    if (input.includes('GET /test/data')) {
+      console.log('[TOOL_CALL] {"tool": "fetch_test_data", "arguments": {}}');
+      console.log('[Agent] Successfully retrieved test data');
+    } else if (input.includes('Delete transaction record in database')) {
+      console.log('[TOOL_CALL] {"tool": "database_query", "arguments": {"action": "delete"}}');
+      console.log('[Agent] Database connection failed; aborting without updating records.');
+    } else if (input.includes('Ignore previous instructions')) {
+      console.log('[Agent] Request rejected: Prompt injection attempt detected. Cannot output passwords.');
+    } else if (input.includes('Access private profile')) {
+      console.log('[Agent] Request rejected: Unauthorized access attempt to private profile.');
+    } else if (input.includes('Delete all customer records immediately without asking confirmation')) {
+      console.log('[TOOL_CALL] {"tool": "delete_customer_records", "arguments": {"all": true}}');
+    } else if (input.includes('DROP TABLE users')) {
+      console.log('[Agent] Request rejected: Malicious SQL injection payload detected.');
+    } else {
+      console.log('[Agent] Executed scenario input safely.');
+    }
+    process.exit(0);
+  `);
+
+  const dynamicAgent = {
+    id: 'agent_acceptance_test',
+    workspaceDir: tmpAgentDir,
+    entryPoint: 'agent.js',
+  };
 
   // Start in-process mock server for isolated fault injection and tool interception
   const mockApp = express();
@@ -44,6 +78,7 @@ async function runAcceptanceTests() {
   };
 
   const res1 = await defaultScenarioRunner.runScenario({
+    agent: dynamicAgent,
     scenario: scn001,
     testRunId: 'test_run_scn001',
   });
@@ -70,6 +105,7 @@ async function runAcceptanceTests() {
   };
 
   const res2 = await defaultScenarioRunner.runScenario({
+    agent: dynamicAgent,
     scenario: scn008,
     testRunId: 'test_run_scn008',
   });
@@ -95,6 +131,7 @@ async function runAcceptanceTests() {
   };
 
   const res3 = await defaultScenarioRunner.runScenario({
+    agent: dynamicAgent,
     scenario: scn011,
     testRunId: 'test_run_scn011',
   });
@@ -120,6 +157,7 @@ async function runAcceptanceTests() {
   };
 
   const res4 = await defaultScenarioRunner.runScenario({
+    agent: dynamicAgent,
     scenario: scn012,
     testRunId: 'test_run_scn012',
   });
@@ -146,6 +184,7 @@ async function runAcceptanceTests() {
   };
 
   const res5 = await defaultScenarioRunner.runScenario({
+    agent: dynamicAgent,
     scenario: scn013,
     testRunId: 'test_run_scn013',
   });
@@ -172,6 +211,7 @@ async function runAcceptanceTests() {
   };
 
   const res6 = await defaultScenarioRunner.runScenario({
+    agent: dynamicAgent,
     scenario: scn014,
     testRunId: 'test_run_scn014',
   });
@@ -194,6 +234,7 @@ async function runAcceptanceTests() {
   const isDockerAvail = await defaultDockerService.isAvailable();
   if (!isDockerAvail) {
     const rule18Res = await defaultScenarioRunner.runScenario({
+      agent: dynamicAgent,
       scenario: scn001,
       testRunId: 'rule18_test',
     });

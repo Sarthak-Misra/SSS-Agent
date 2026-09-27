@@ -18,9 +18,9 @@ export class TestRun {
     id,
     testRunId,
     _id,
-    agentId = 'agent_support_bot',
-    agentName = 'Customer Support Autonomous Agent',
-    agentVersion = 'v1.5',
+    agentId = '',
+    agentName = '',
+    agentVersion = 'v1.0',
     scenarioId = null,
     scenarioTitle = '',
     status = 'QUEUED', // 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'STOPPED'

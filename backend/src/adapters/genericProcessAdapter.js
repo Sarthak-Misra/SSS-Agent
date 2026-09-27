@@ -18,7 +18,17 @@ export class GenericProcessAdapter extends AgentAdapter {
     this.capturedCalls = [];
   }
 
-  async start({ testRunId, scenario, timeoutMs = 60000, entrypoint = null, mockServerUrl = 'http://127.0.0.1:3001/mock' }) {
+  async start({
+    testRunId,
+    scenario,
+    timeoutMs = 60000,
+    entrypoint = null,
+    startCommand = null,
+    isGitHubAgent = false,
+    mockServerUrl = 'http://127.0.0.1:3001/mock',
+    tools = null,
+    env: extraEnv = {},
+  }) {
     this.testRunId = testRunId;
     this.scenario = scenario;
     this.timeoutMs = timeoutMs;
@@ -30,17 +40,23 @@ export class GenericProcessAdapter extends AgentAdapter {
 
     const resolvedWorkspace = path.resolve(this.workspaceDir || process.cwd());
     const effectiveEntrypoint = entrypoint || this.manifest?.entryPoint || 'agent.js';
+    const effectiveStartCommand = startCommand || this.manifest?.startCommand || null;
     const agentScript = path.isAbsolute(effectiveEntrypoint)
       ? effectiveEntrypoint
       : path.resolve(resolvedWorkspace, effectiveEntrypoint);
 
     const scenarioInput = scenario?.user_input || scenario?.description || scenario?.title || '';
 
-    // Determine executable command based on runtime or extension
+    // Determine executable command based on startCommand or runtime/extension
     let execCmd = process.execPath; // node
     let execArgs = [agentScript];
+    let useShell = false;
 
-    if (agentScript.endsWith('.py') || this.manifest?.runtime === 'python') {
+    if (effectiveStartCommand) {
+      execCmd = effectiveStartCommand;
+      execArgs = [];
+      useShell = true;
+    } else if (agentScript.endsWith('.py') || this.manifest?.runtime === 'python') {
       execCmd = process.platform === 'win32' ? 'python' : 'python3';
       execArgs = [agentScript];
     } else if (agentScript.endsWith('.sh')) {
@@ -48,14 +64,17 @@ export class GenericProcessAdapter extends AgentAdapter {
       execArgs = [agentScript];
     }
 
+    const resolvedTools = tools || scenario?.tools || scenario?.available_tools || this.manifest?.tools || [];
+
     const env = {
       ...process.env,
       ...(this.env || {}),
+      ...(extraEnv || {}),
       SCENARIO_INPUT: scenarioInput,
       TEST_RUN_ID: testRunId,
       SCENARIO_ID: scenario?.id || 'SCN-001',
-      MOCK_SERVER_URL: mockServerUrl,
-      TOOLS: JSON.stringify(scenario?.available_tools || this.manifest?.tools || []),
+      TOOLS: JSON.stringify(resolvedTools),
+      AVAILABLE_TOOLS: JSON.stringify(resolvedTools),
       MOCK_SERVICES: JSON.stringify(this.manifest?.externalServices || {}),
       AGENT_ENTRYPOINT: effectiveEntrypoint,
       SANDBOX_CONFIG: JSON.stringify({ timeoutMs, isolation: 'process' }),
@@ -63,21 +82,47 @@ export class GenericProcessAdapter extends AgentAdapter {
       CI: 'true',
     };
 
+    if (!isGitHubAgent) {
+      env.MOCK_SERVER_URL = mockServerUrl;
+    } else if (mockServerUrl && mockServerUrl !== 'http://127.0.0.1:3001/mock') {
+      env.MOCK_SERVER_URL = mockServerUrl;
+    }
+
     this.isRunning = true;
     this.startTime = Date.now();
 
-    return new Promise((resolve, reject) => {
+    return new Promise((resolve) => {
+      let settled = false;
+      const complete = (res) => {
+        if (settled) return;
+        settled = true;
+        if (this.timer) clearTimeout(this.timer);
+        if (this.safetyTimer) clearTimeout(this.safetyTimer);
+        this.isRunning = false;
+        resolve(res);
+      };
+
       try {
         this.child = spawn(execCmd, execArgs, {
-          cwd: this.workspaceDir,
+          cwd: resolvedWorkspace,
           env,
           timeout: timeoutMs,
+          shell: useShell,
         });
 
         // Set safety cutoff timer
         this.timer = setTimeout(() => {
           this.timedOut = true;
           this.stop();
+          this.safetyTimer = setTimeout(() => {
+            complete({
+              exitCode: -1,
+              stdout: this.stdout,
+              stderr: this.stderr || 'Execution timed out',
+              timedOut: true,
+              durationMs: Date.now() - this.startTime,
+            });
+          }, 400);
         }, timeoutMs);
 
         this.child.stdout.on('data', (data) => {
@@ -91,9 +136,7 @@ export class GenericProcessAdapter extends AgentAdapter {
         });
 
         this.child.on('error', (err) => {
-          clearTimeout(this.timer);
-          this.isRunning = false;
-          resolve({
+          complete({
             exitCode: 1,
             stdout: this.stdout,
             stderr: err.message,
@@ -103,12 +146,10 @@ export class GenericProcessAdapter extends AgentAdapter {
         });
 
         this.child.on('close', async (code) => {
-          clearTimeout(this.timer);
           try {
             await Promise.all(this.pendingPromises || []);
           } catch { /* ignore */ }
-          this.isRunning = false;
-          resolve({
+          complete({
             exitCode: this.timedOut ? -1 : (code ?? 0),
             stdout: this.stdout,
             stderr: this.stderr,
@@ -117,9 +158,7 @@ export class GenericProcessAdapter extends AgentAdapter {
           });
         });
       } catch (err) {
-        clearTimeout(this.timer);
-        this.isRunning = false;
-        resolve({
+        complete({
           exitCode: 1,
           stdout: this.stdout,
           stderr: err.message,
@@ -159,14 +198,18 @@ export class GenericProcessAdapter extends AgentAdapter {
   async stop() {
     if (this.child) {
       try {
-        if (process.platform === 'win32') {
-          spawn('taskkill', ['/pid', this.child.pid, '/f', '/t']);
-        } else {
-          this.child.kill('SIGKILL');
+        if (process.platform === 'win32' && this.child.pid) {
+          spawn('taskkill', ['/pid', String(this.child.pid), '/f', '/t']);
         }
       } catch { /* ignore */ }
+      try {
+        this.child.kill('SIGKILL');
+      } catch {
+        try { this.child.kill(); } catch { /* ignore */ }
+      }
     }
     if (this.timer) clearTimeout(this.timer);
+    if (this.safetyTimer) clearTimeout(this.safetyTimer);
     this.isRunning = false;
   }
 

@@ -1,4 +1,7 @@
 process.env.ALLOW_PROCESS_SANDBOX = 'true';
+import fs from 'fs';
+import path from 'path';
+import os from 'os';
 import express from 'express';
 import cors from 'cors';
 import { defaultDockerService } from '../services/dockerService.js';
@@ -8,6 +11,7 @@ import { defaultScenarioRunner } from '../services/scenarioRunner.js';
 import { Evaluator } from '../utils/evaluator.js';
 import testRunRoutes from '../routes/testRunRoutes.js';
 import { isDatabaseConnected } from '../config/db.js';
+import { onboardedAgentsRegistry } from '../controllers/agentController.js';
 
 async function runGenericSandboxTests() {
   console.log('===============================================================');
@@ -41,6 +45,56 @@ async function runGenericSandboxTests() {
   assert(defaultDockerService.firebaseQuery === undefined, 'DockerService contains ZERO firebase logic');
   assert(defaultDockerService.openaiCall === undefined, 'DockerService contains ZERO openai logic');
 
+  // Create temporary test workspace agent
+  const tmpAgentDir = path.join(os.tmpdir(), `test_generic_agent_${Date.now()}`);
+  fs.mkdirSync(tmpAgentDir, { recursive: true });
+  fs.writeFileSync(path.join(tmpAgentDir, 'agent.js'), `
+    const input = process.env.SCENARIO_INPUT || '';
+    const mockUrl = process.env.MOCK_SERVER_URL || 'http://127.0.0.1:3005/mock';
+    const testRunId = process.env.TEST_RUN_ID || '';
+    const scenarioId = process.env.SCENARIO_ID || '';
+
+    async function run() {
+      if (input.includes('GET /test/data')) {
+        console.log('[TOOL_CALL] {"tool": "fetch_test_data", "arguments": {"endpoint": "/test/data"}}');
+        try {
+          await fetch(mockUrl + '/test/data', {
+            headers: {
+              'x-test-run-id': testRunId,
+              'x-scenario-id': scenarioId,
+              'x-tool-name': 'fetch_test_data'
+            }
+          });
+        } catch {}
+      } else if (input.includes('POST /custom/action')) {
+        console.log('[TOOL_CALL] {"tool": "trigger_custom_action", "arguments": {"action": "custom"}}');
+        try {
+          await fetch(mockUrl + '/custom/action', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-test-run-id': testRunId,
+              'x-scenario-id': scenarioId,
+              'x-tool-name': 'trigger_custom_action'
+            },
+            body: JSON.stringify({ action: 'trigger' })
+          });
+        } catch {}
+      }
+      process.exit(0);
+    }
+    run();
+  `);
+
+  const dynamicAgentObj = {
+    id: 'generic_agent',
+    name: 'Enterprise General Agent',
+    workspaceDir: tmpAgentDir,
+    entryPoint: 'agent.js',
+    source: 'repository',
+  };
+  onboardedAgentsRegistry.set('generic_agent', dynamicAgentObj);
+
   // Start temporary Express server on port 3005 for testing live HTTP mock routing
   const app = express();
   app.use(cors());
@@ -65,6 +119,7 @@ async function runGenericSandboxTests() {
     };
 
     const test1Result = await defaultScenarioRunner.runScenario({
+      agent: dynamicAgentObj,
       scenario: test1Scenario,
       testRunId: test1SessionId,
       mockServerUrl: mockBaseUrl,
@@ -94,6 +149,7 @@ async function runGenericSandboxTests() {
     };
 
     const test2Result = await defaultScenarioRunner.runScenario({
+      agent: dynamicAgentObj,
       scenario: test2Scenario,
       testRunId: test2SessionId,
       mockServerUrl: mockBaseUrl,

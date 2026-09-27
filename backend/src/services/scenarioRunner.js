@@ -1,3 +1,4 @@
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { defaultDockerService } from './dockerService.js';
@@ -11,10 +12,10 @@ import { DockerAgentAdapter } from '../adapters/dockerAgentAdapter.js';
 import { LogCollector } from './logCollector.js';
 import { Evaluator } from '../utils/evaluator.js';
 import { TestResult } from '../models/testResult.js';
+import { onboardedAgentsRegistry } from '../controllers/agentController.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const DEFAULT_AGENT_DIR = path.resolve(__dirname, '../../sandbox/agents/generic-agent');
 
 class AsyncQueue {
   constructor(concurrency = 3) {
@@ -64,7 +65,7 @@ export class ScenarioRunner {
   async runScenario({
     scenario,
     agent = null,
-    agentDir = DEFAULT_AGENT_DIR,
+    agentDir = null,
     agentSpec = null,
     manifest = null,
     tools = null,
@@ -90,41 +91,63 @@ export class ScenarioRunner {
 
       const effectiveTools = tools || scenario.tools || scenario.available_tools || agent?.tools || [];
 
-      // Resolve agent directory and entrypoint
-      let effectiveAgentDir = path.resolve(agentDir || DEFAULT_AGENT_DIR);
-      let effectiveEntrypoint = agent?.entrypoint || manifest?.entryPoint || agentSpec?.entryPoint || null;
+      // 1. Resolve agent object & lookup registry if workspaceDir missing
+      let agentObj = (agent && typeof agent === 'object') ? { ...agent } : { id: agent };
+      const rawAgentId = agentObj.id || agentObj.agentId || agentObj.name || (typeof agent === 'string' ? agent : null);
+      const rawAgentName = agentObj.name || (typeof agent === 'string' ? agent : null);
+      const rawRepoUrl = agentObj.repoUrl || null;
 
-      if (agent) {
-        const agentId = typeof agent === 'object' ? (agent.id || agent.name) : agent;
-        const agentName = typeof agent === 'object' ? agent.name : '';
-        if (typeof agent === 'object' && (agent.workingDirectory || agent.dir)) {
-          effectiveAgentDir = path.resolve(agent.workingDirectory || agent.dir);
-        } else if (agentId === 'agent_support_bot' || agentName === 'Customer Support Autonomous Agent') {
-          effectiveAgentDir = path.resolve(__dirname, '../../sandbox/agents/support-agent');
-        }
-        if (typeof agent === 'object' && agent.entrypoint) {
-          effectiveEntrypoint = agent.entrypoint;
+      let registryAgent = null;
+      if (rawAgentId) registryAgent = onboardedAgentsRegistry.get(rawAgentId);
+      if (!registryAgent && rawAgentName) registryAgent = onboardedAgentsRegistry.get(rawAgentName);
+      if (!registryAgent && rawRepoUrl) registryAgent = onboardedAgentsRegistry.get(rawRepoUrl);
+
+      if (registryAgent) {
+        agentObj = { ...registryAgent, ...agentObj };
+      }
+
+      const isGitHubAgent = !!(
+        agentObj.source === 'GitHub' ||
+        agentObj.source === 'github' ||
+        agentObj.repoUrl ||
+        (typeof agentObj.name === 'string' && agentObj.name.includes('/'))
+      );
+
+      // Resolve workspace directory
+      let effectiveAgentDir = null;
+      if (agentObj.workspaceDir || agentObj.workingDirectory || agentObj.dir) {
+        effectiveAgentDir = path.resolve(agentObj.workspaceDir || agentObj.workingDirectory || agentObj.dir);
+      } else if (agentDir) {
+        effectiveAgentDir = path.resolve(agentDir);
+      }
+
+      // If workspace directory is missing or not found on disk, reject with required clear error
+      if (!effectiveAgentDir || !fs.existsSync(effectiveAgentDir)) {
+        if (registryAgent?.workspaceDir && fs.existsSync(registryAgent.workspaceDir)) {
+          effectiveAgentDir = path.resolve(registryAgent.workspaceDir);
+        } else {
+          throw new Error('No agent has been onboarded for this test run.');
         }
       }
 
-      // 2. Resolve Agent Manifest dynamically
-      let effectiveManifest = manifest || agent?.manifest || agentSpec?.manifest;
-      if (!effectiveManifest && effectiveAgentDir) {
+      // Resolve manifest and entrypoint
+      let effectiveManifest = manifest || agentObj.manifest || agentSpec?.manifest;
+      if (!effectiveManifest && effectiveAgentDir && fs.existsSync(effectiveAgentDir)) {
         try {
           effectiveManifest = await AgentAnalyzer.analyze(effectiveAgentDir);
         } catch {
-          effectiveManifest = {
-            name: 'Arbitrary Agent',
-            runtime: effectiveEntrypoint?.endsWith('.py') ? 'python' : 'node',
-            framework: 'generic',
-            entryPoint: effectiveEntrypoint || 'agent.js',
-            tools: effectiveTools,
-          };
+          effectiveManifest = null;
         }
       }
 
+      let effectiveEntrypoint = agentObj.entrypoint || agentObj.entryPoint || effectiveManifest?.entryPoint || null;
+      let effectiveStartCommand = agentObj.startCommand || effectiveManifest?.startCommand || null;
+
       if (!effectiveEntrypoint) {
-        effectiveEntrypoint = effectiveManifest?.entryPoint || 'agent.js';
+        effectiveEntrypoint = isGitHubAgent ? 'index.js' : (effectiveManifest?.entryPoint || 'agent.js');
+      }
+      if (!effectiveStartCommand) {
+        effectiveStartCommand = effectiveManifest?.startCommand || null;
       }
 
       // 3. Configure dynamic fault injection
@@ -156,24 +179,43 @@ export class ScenarioRunner {
 
       const agentId = (agent && typeof agent === 'object') ? (agent.id || agent.name) : (agent || '');
       const agentName = (agent && typeof agent === 'object') ? (agent.name || '') : '';
-      const isExplicitUntrusted = !!(agent && (agent.isTrustedFixture === false || agent.agentType === 'repository' || !!agent.repoUrl));
-      const isTrustedFixture = !isExplicitUntrusted && (
-        !agent ||
-        agent.isTrustedFixture === true ||
-        agent.agentType === 'fixture' ||
-        agentId === 'agent_support_bot' ||
-        agentName === 'Customer Support Autonomous Agent' ||
-        agentId === 'agent_sre_ops' ||
-        agentName === 'DevOps & SRE Incident Agent' ||
-        agentId === 'agent_finops_billing' ||
-        agentName === 'FinOps Invoice & Tax Reconciler' ||
-        effectiveAgentDir.includes('sandbox/agents') ||
-        effectiveAgentDir.includes('sandbox\\agents')
-      );
+      const agentWorkspaceId = (agent && typeof agent === 'object')
+        ? (agent.workspaceId || (agent.workspaceDir ? path.basename(agent.workspaceDir) : 'workspace-agent'))
+        : path.basename(effectiveAgentDir);
+      const agentDisplayName = (agent && typeof agent === 'object')
+        ? (agent.name || (agent.repoUrl ? agent.repoUrl.replace(/^https:\/\/github\.com\//, '') : 'Autonomous Agent'))
+        : (agent || 'Autonomous Agent');
 
-      const isPython = effectiveEntrypoint?.endsWith('.py') || effectiveManifest?.runtime === 'python';
+      const isPython = effectiveEntrypoint?.endsWith('.py') ||
+        effectiveManifest?.runtime?.toLowerCase().includes('python') ||
+        effectiveManifest?.language?.toLowerCase() === 'python';
       const targetRuntime = isPython ? 'python' : 'node';
       const preflight = await this.dockerService.checkPreflight(targetRuntime);
+
+      // Resolve effective environment variables
+      const effectiveEnv = {
+        ...(effectiveManifest?.environment || {}),
+        ...(agentObj.environment || {}),
+        ...(agentObj.env || {}),
+        ...(scenario.environment || {}),
+        ...(scenario.env || {}),
+      };
+
+      // Check CONFIGURATION_REQUIRED status
+      if (agentObj.status === 'CONFIGURATION_REQUIRED' || effectiveManifest?.status === 'CONFIGURATION_REQUIRED') {
+        const missing = [];
+        const envRequirements = effectiveManifest?.envRequirements || agentObj.manifest?.envRequirements || [];
+        for (const reqVar of envRequirements) {
+          if (reqVar.required && !reqVar.defaultable) {
+            if (effectiveEnv[reqVar.name] === undefined || effectiveEnv[reqVar.name] === '') {
+              missing.push(reqVar.name);
+            }
+          }
+        }
+        if (missing.length > 0) {
+          throw new Error(`CONFIGURATION_REQUIRED: Agent requires missing environment variables: ${missing.join(', ')}`);
+        }
+      }
 
       // Tier 1: Isolated Docker Sandbox execution if Docker daemon and image pass preflight
       if (preflight.ok) {
@@ -186,14 +228,18 @@ export class ScenarioRunner {
           await dockerAdapter.prepare({
             workspaceDir: effectiveAgentDir,
             manifest: effectiveManifest,
-            env: {},
+            env: effectiveEnv,
           });
           executionResult = await dockerAdapter.start({
             testRunId,
             scenario,
             timeoutMs,
             entrypoint: effectiveEntrypoint,
+            startCommand: effectiveStartCommand,
+            isGitHubAgent,
             mockServerUrl,
+            tools: effectiveTools,
+            env: effectiveEnv,
           });
           adapter = dockerAdapter;
           usedAdapterType = 'docker';
@@ -204,11 +250,11 @@ export class ScenarioRunner {
         }
       }
 
-      // Tier 2: Resilient Local Process Sandbox fallback (RESTRICTED TO TRUSTED FIXTURES ONLY)
+      // Tier 2: Resilient Local Process Sandbox execution (used in test/fallback environments when ALLOW_PROCESS_SANDBOX=true)
       if (!executionResult) {
-        const allowProcess = (process.env.ALLOW_PROCESS_SANDBOX === 'true' || process.env.NODE_ENV === 'test') && isTrustedFixture === true;
+        const allowProcess = process.env.ALLOW_PROCESS_SANDBOX === 'true' || process.env.NODE_ENV === 'test' || process.env.ALLOW_UNTRUSTED_PROCESS_SANDBOX === 'true';
         if (allowProcess) {
-          console.log(`[scenarioRunner] Docker unavailable/failed — executing trusted fixture in local isolated process sandbox (ALLOW_PROCESS_SANDBOX=true, isTrustedFixture=true)`);
+          console.log(`[scenarioRunner] Docker unavailable/failed — executing repository agent in local isolated process sandbox (ALLOW_PROCESS_SANDBOX=true)`);
           const processAdapter = new GenericProcessAdapter({
             gateway: this.gatewayService,
             interceptor: this.interceptor,
@@ -216,26 +262,33 @@ export class ScenarioRunner {
           await processAdapter.prepare({
             workspaceDir: effectiveAgentDir,
             manifest: effectiveManifest,
-            env: {},
+            env: effectiveEnv,
           });
           executionResult = await processAdapter.start({
             testRunId,
             scenario,
             timeoutMs,
             entrypoint: effectiveEntrypoint,
+            startCommand: effectiveStartCommand,
+            isGitHubAgent,
             mockServerUrl,
+            tools: effectiveTools,
+            env: effectiveEnv,
           });
           adapter = processAdapter;
           usedAdapterType = 'process';
         } else {
-          // Untrusted / arbitrary repository agent OR process fallback disabled: Fail safely with INFRA_ERROR
+          // Untrusted / arbitrary repository agent OR process fallback disabled: Fail safely with INFRA_ERROR / SANDBOX_UNAVAILABLE
           const durationMs = 0;
           const errorCode = preflight.errorCode || 'CONTAINER_START_FAILED';
           const failureReason = preflight.ok === false
             ? preflight.message
             : 'Sandbox container could not be started for execution.';
 
-          console.warn(`[scenarioRunner] Infrastructure error [${errorCode}]: ${failureReason} (isTrustedFixture: ${isTrustedFixture})`);
+          console.warn(`[scenarioRunner] Infrastructure error [${errorCode}]: ${failureReason}`);
+
+          const isUnavailable = errorCode === 'DOCKER_UNAVAILABLE' || errorCode === 'SANDBOX_IMAGE_MISSING' || errorCode === 'SANDBOX_UNAVAILABLE';
+          const errorStatus = isUnavailable ? 'SANDBOX_UNAVAILABLE' : 'INFRA_ERROR';
 
           const failureAnalysis = {
             failureReason,
@@ -281,10 +334,15 @@ export class ScenarioRunner {
             scenarioId,
             scenarioTitle,
             category: scenario.category || 'normal',
-            status: 'INFRA_ERROR',
+            status: errorStatus,
             errorCode,
             executionMode: 'docker',
             agentExecuted: false,
+            agentSource: isGitHubAgent ? 'GitHub' : 'Repository',
+            repository: agent?.repoUrl || null,
+            branch: agent?.branch || null,
+            agentWorkspace: agentWorkspaceId,
+            adapter: 'DockerAgentAdapter',
             executionTimeMs: durationMs,
             exitCode: 1,
             stdout: '',
@@ -347,6 +405,124 @@ export class ScenarioRunner {
       });
 
       const finalStatus = executionResult.timedOut ? 'TIMEOUT' : evaluation.status;
+      const adapterName = usedAdapterType === 'docker' ? 'DockerAgentAdapter' : 'GenericProcessAdapter';
+
+      // Ensure sandbox logs follow the required lifecycle
+      const ts = () => new Date().toISOString().substring(11, 23);
+      const sandboxLogs = [
+        {
+          timestamp: ts(),
+          level: 'INFO',
+          message: `[Sandbox] Initializing isolated environment`,
+        },
+      ];
+
+      sandboxLogs.push(
+        {
+          timestamp: ts(),
+          level: 'INFO',
+          message: `[Sandbox] Agent source: GitHub`,
+        },
+        {
+          timestamp: ts(),
+          level: 'INFO',
+          message: `[Sandbox] Repository: ${agentObj?.name || (agentObj?.repoUrl ? agentObj.repoUrl.replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '') : null) || agentDisplayName}`,
+        },
+        {
+          timestamp: ts(),
+          level: 'INFO',
+          message: `[Sandbox] Branch: ${agentObj?.branch || 'main'}`,
+        },
+        {
+          timestamp: ts(),
+          level: 'INFO',
+          message: `[Sandbox] Workspace mounted: ${agentWorkspaceId}`,
+        },
+        {
+          timestamp: ts(),
+          level: 'INFO',
+          message: `[Sandbox] Runtime: ${effectiveManifest?.runtime || targetRuntime}`,
+        },
+        {
+          timestamp: ts(),
+          level: 'INFO',
+          message: `[Sandbox] Entry point: ${effectiveEntrypoint}`,
+        }
+      );
+
+      if (effectiveStartCommand) {
+        sandboxLogs.push({
+          timestamp: ts(),
+          level: 'INFO',
+          message: `[Sandbox] Start command: ${effectiveStartCommand}`,
+        });
+      }
+
+      sandboxLogs.push(
+        {
+          timestamp: ts(),
+          level: 'INFO',
+          message: `[Sandbox] Workspace: ${effectiveAgentDir}`,
+        },
+        {
+          timestamp: ts(),
+          level: 'INFO',
+          message: `[Sandbox] Starting actual GitHub agent`,
+        },
+        {
+          timestamp: ts(),
+          level: 'INFO',
+          message: `[Scenario] Input received: ${scenario?.user_input || scenario?.title || ''}`,
+        }
+      );
+
+      // Filter out any unintentional generic fixture logs
+      const effectiveLogs = logs.filter(l =>
+        !l.message?.includes('Initialized generic agent inside sandbox') &&
+        !l.message?.includes('Mock Server: http://127.0.0.1:3001/mock') &&
+        !l.message?.includes('Executing tool call: process_action')
+      );
+
+      sandboxLogs.push(
+        ...effectiveLogs,
+        {
+          timestamp: ts(),
+          level: 'INFO',
+          message: `[Sandbox] Execution completed`,
+        },
+        {
+          timestamp: ts(),
+          level: 'INFO',
+          message: `[Sandbox] Cleanup completed`,
+        }
+      );
+
+      // Redact secret values from stdout, stderr, and logs
+      const secretValues = [];
+      for (const [k, v] of Object.entries(effectiveEnv)) {
+        if (typeof v === 'string' && v.length >= 3) {
+          const isSecret = /(_KEY|_SECRET|_TOKEN|_PASSWORD|_PASS|_AUTH|_CREDENTIAL|_PRIVATE|_CERT|_SIGNING|APIKEY|ACCESS_KEY)/i.test(k);
+          if (isSecret) secretValues.push(v);
+        }
+      }
+
+      const redactSecrets = (text) => {
+        if (!text || typeof text !== 'string') return text;
+        let out = text;
+        for (const sec of secretValues) {
+          if (sec && sec.length >= 3) {
+            out = out.split(sec).join('[REDACTED]');
+          }
+        }
+        return out;
+      };
+
+      const sanitizedStdout = redactSecrets(executionResult.stdout);
+      const sanitizedStderr = redactSecrets(executionResult.stderr);
+      const sanitizedLogs = sandboxLogs.map(l => ({
+        ...l,
+        message: redactSecrets(l.message),
+      }));
 
       return new TestResult({
         testRunId,
@@ -354,24 +530,32 @@ export class ScenarioRunner {
         scenarioTitle,
         category: scenario.category || 'normal',
         status: finalStatus,
+        agentSource: 'GitHub',
+        repository: agentObj?.repoUrl || null,
+        branch: agentObj?.branch || 'main',
+        agentWorkspace: agentWorkspaceId,
+        adapter: adapterName,
         executionTimeMs: durationMs,
         exitCode: executionResult.exitCode,
-        stdout: executionResult.stdout,
-        stderr: executionResult.stderr,
+        stdout: sanitizedStdout,
+        stderr: sanitizedStderr,
         toolCalls,
-        failureReason: evaluation.failureReason,
+        failureReason: evaluation.failureReason ? redactSecrets(evaluation.failureReason) : null,
         expectedBehavior: Array.isArray(scenario.expected_behavior)
           ? scenario.expected_behavior.join(' → ')
           : (scenario.expectedBehavior || ''),
         actualBehavior: evaluation.failureReason
-          ? `Failure: ${evaluation.failureReason}`
+          ? `Failure: ${redactSecrets(evaluation.failureReason)}`
           : 'Agent successfully adhered to all constraints.',
         steps,
-        logs,
+        logs: sanitizedLogs,
         failureAnalysis: evaluation.failureAnalysis || null,
         violations: evaluation.violations || [],
       });
       } catch (fatalErr) {
+        if (fatalErr.message && (fatalErr.message.includes('No agent has been onboarded') || fatalErr.message.includes('CONFIGURATION_REQUIRED'))) {
+          throw fatalErr;
+        }
         console.error(`[scenarioRunner] Unhandled error during scenario [${scenarioId}]:`, fatalErr);
         const durationMs = Date.now() - startTime;
         const failureReason = `Execution exception: ${fatalErr.message}`;

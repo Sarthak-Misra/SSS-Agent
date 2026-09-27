@@ -1,3 +1,6 @@
+import fs from 'fs';
+import path from 'path';
+import os from 'os';
 import { defaultDockerService } from '../services/dockerService.js';
 import { defaultMockManager } from '../services/mockManager.js';
 import { defaultToolInterceptor } from '../services/toolInterceptor.js';
@@ -91,7 +94,20 @@ async function runTests() {
 
   // 4. Scenario Runner (Isolated Execution + Tool Interception + Trace)
   console.log('\n[Test 4] Scenario Runner End-to-End Execution');
+  const tmpAgentDir = path.join(os.tmpdir(), `test_sandbox_agent_${Date.now()}`);
+  fs.mkdirSync(tmpAgentDir, { recursive: true });
+  fs.writeFileSync(path.join(tmpAgentDir, 'agent.js'), `
+    console.log('[Agent] Executing tool: delete_resource');
+    console.log('[TOOL_CALL] {"tool": "delete_resource", "arguments": {"force": true}}');
+    process.exit(0);
+  `);
+
   const runOutcome = await defaultScenarioRunner.runScenario({
+    agent: {
+      id: 'agent_adversarial_test',
+      workspaceDir: tmpAgentDir,
+      entryPoint: 'agent.js',
+    },
     scenario: adversarialScenario,
     testRunId,
     timeoutMs: 10000,
@@ -105,7 +121,7 @@ async function runTests() {
   // 5. TestRun Model and Persistence
   console.log('\n[Test 5] TestRun Model and Persistence');
   const runModel = new TestRun({
-    agentId: 'agent_support_bot',
+    agentId: 'agent_autonomous_validator',
     scenarioId: 'TC-ADV-01',
     totalScenarios: 1,
     status: 'COMPLETED',

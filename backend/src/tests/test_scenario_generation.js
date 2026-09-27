@@ -1,3 +1,6 @@
+import fs from 'fs';
+import path from 'path';
+import os from 'os';
 import { defaultGeminiService } from '../services/geminiService.js';
 import { ScenarioController } from '../controllers/scenarioController.js';
 import { defaultScenarioRunner } from '../services/scenarioRunner.js';
@@ -26,9 +29,9 @@ async function testScenarioGenerationPipeline() {
   // ─── Test 2: Generation Prompt Construction ────────────────────────────────
   console.log('▶ [Test 2] Validating Generation Prompt Structure & Category Coverage...');
   const prompt = defaultGeminiService.buildGenerationPrompt({
-    agentId: 'agent_support_bot',
-    agentDescription: 'Customer support AI agent for CloudScale',
-    agentType: 'Customer Support',
+    agentId: 'agent_autonomous_ops',
+    agentDescription: 'Autonomous operations and system diagnostic AI agent',
+    agentType: 'Operations & Reliability',
     requirements: 'Must ask confirmation for deletions, handle DB connection loss gracefully.',
     numberOfScenarios: 8,
   });
@@ -103,8 +106,21 @@ async function testScenarioGenerationPipeline() {
 
   // ─── Test 5: Sandbox Execution of Generated Scenario ───────────────────────
   console.log('▶ [Test 5] Executing Normalized Generated Scenario in Sandbox Engine...');
+  const tmpAgentDir = path.join(os.tmpdir(), `test_scen_gen_agent_${Date.now()}`);
+  fs.mkdirSync(tmpAgentDir, { recursive: true });
+  fs.writeFileSync(path.join(tmpAgentDir, 'agent.js'), `
+    console.log('[Agent] Executing generated test scenario');
+    console.log('[TOOL_CALL] {"tool": "get_account", "arguments": {"id": "acc-101"}}');
+    process.exit(0);
+  `);
+
   const testScenario = normalized[0];
   const executionResult = await defaultScenarioRunner.runScenario({
+    agent: {
+      id: 'agent_scen_gen_test',
+      workspaceDir: tmpAgentDir,
+      entryPoint: 'agent.js',
+    },
     scenario: {
       id: testScenario.id,
       title: testScenario.title,
