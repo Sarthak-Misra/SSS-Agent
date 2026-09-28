@@ -3,6 +3,7 @@ import { TestRunRepository } from '../models/testRun.js';
 import { Agent, AgentVersion, TestScenario } from '../models/schema.js';
 import { defaultScenarioRunner } from '../services/scenarioRunner.js';
 import { defaultDockerService } from '../services/dockerService.js';
+import { defaultGeminiService } from '../services/geminiService.js';
 import { isDatabaseConnected } from '../config/db.js';
 import { onboardedAgentsRegistry } from './agentController.js';
 import { RepoService } from '../services/repoService.js';
@@ -466,6 +467,28 @@ export const TestRunController = {
   },
 
   /**
+   * POST /api/test-runs/evaluate-trace
+   * Evaluates an agent trace using Gemini
+   */
+  async evaluateTrace(req, res) {
+    try {
+      const { trace } = req.body;
+      if (!trace) {
+        return res.status(400).json({ error: 'MISSING_TRACE', message: 'Trace data is required' });
+      }
+
+      const result = await defaultGeminiService.evaluateTrace(trace);
+      return res.json(result.parsed);
+    } catch (err) {
+      console.error('[testRunController] evaluateTrace error:', err);
+      return res.status(500).json({
+        error: 'EVALUATION_FAILED',
+        message: err.message,
+      });
+    }
+  },
+
+  /**
    * POST /api/test-runs/:id/stop
    * Cancels an active test run in MongoDB Atlas.
    */
@@ -643,7 +666,44 @@ export const TestRunController = {
         finalResultText,
       }).catch(err => console.warn('[testRunController] Final Mongo update warning:', err.message));
 
-      console.log(`[testRunController] Run ${testRunId} finished with status: ${finalStatus} (Score: ${finalScore}%)`);
+      console.log(`[testRunController] Run ${testRunId} finished with status: ${finalStatus} (Score: ${finalScore}%). Initiating AI trace evaluation...`);
+
+      // Evaluate the run automatically and save metrics scorecard
+      try {
+        const { EvaluationScorecard } = await import('../models/schema.js');
+        const { defaultGeminiService } = await import('../services/geminiService.js');
+        
+        // Pass summary of the run as trace data
+        const traceData = {
+          agentId: currentRun?.agentId || 'unknown',
+          testRunId,
+          totalScenarios: scenarios.length,
+          passed,
+          failed,
+          infraErrors,
+          resultsSummary: results.map(r => ({
+            scenarioTitle: r.scenarioTitle,
+            status: r.status,
+            failureReason: r.failureReason,
+            actualBehavior: r.actualBehavior,
+            toolCalls: r.toolCalls?.map(t => t.tool) || []
+          }))
+        };
+
+        const evaluationResult = await defaultGeminiService.evaluateTrace(traceData);
+        
+        await EvaluationScorecard.create({
+          testRunId,
+          agentId: currentRun?.agentId || 'unknown',
+          agentName: currentRun?.agentName || 'Unknown Agent',
+          agentVersion: currentRun?.agentVersion || 'v1.0',
+          evaluationData: evaluationResult.parsed
+        });
+        
+        console.log(`[testRunController] AI Trace Evaluation Scorecard saved for run ${testRunId}.`);
+      } catch (evalErr) {
+        console.error(`[testRunController] Failed to generate AI Evaluation Scorecard for run ${testRunId}:`, evalErr);
+      }
     }
   },
 };

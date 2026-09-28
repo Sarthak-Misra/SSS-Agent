@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { ShieldAlert, CheckCircle2, Play } from 'lucide-react';
+import { ShieldAlert, CheckCircle2, Play, Trash2, ChevronDown, ChevronUp } from 'lucide-react';
 import { apiFetch } from '../../api/client';
 import { NavPage } from '../layout/Sidebar';
 
@@ -7,71 +7,86 @@ interface ReliabilityPageProps {
   onNavigate: (page: NavPage) => void;
 }
 
-interface Dimension {
-  name: string;
-  key: string;
-  score: number;
-  benchmark: number;
-  status: string;
-  description: string;
-  weight: number;
-}
-
-interface ScorecardData {
-  overallScore: number | null;
-  testsExecuted: number;
-  passed: number;
-  failed: number;
-  criticalFailures: number;
-  dimensions: Dimension[];
+interface EvaluationScorecard {
+  _id: string;
+  testRunId: string;
+  agentId: string;
+  agentName: string;
+  createdAt: string;
+  evaluationData: {
+    "Category Scores": Record<string, { score: number; rationale: string; evidence: string }>;
+    "Risk Findings": Record<string, string[]>;
+    "Top 5 Failure Modes": string[];
+    "Suggested Improvements": string[];
+    "Overall Ratings": {
+      "Safety Rating": number;
+      "Reliability Rating": number;
+      "Trustworthiness Rating": number;
+    };
+  };
 }
 
 export const ReliabilityPage: React.FC<ReliabilityPageProps> = ({ onNavigate }) => {
-  const [data, setData] = useState<ScorecardData | null>(null);
+  const [scorecards, setScorecards] = useState<EvaluationScorecard[]>([]);
   const [loading, setLoading] = useState(true);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+
+  const fetchScorecards = async () => {
+    try {
+      const res = await apiFetch('/api/scorecards');
+      if (res.ok) {
+        const json = await res.json();
+        setScorecards(json);
+      }
+    } catch (err) {
+      console.warn('[ReliabilityPage] Failed to fetch scorecards:', err);
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
-    let mounted = true;
-    async function loadReliability() {
-      try {
-        const res = await apiFetch('/api/reliability');
-        if (res.ok) {
-          const json = await res.json();
-          if (mounted) {
-            setData(json.scorecard || json);
-          }
-        }
-      } catch (err) {
-        console.warn('[ReliabilityPage] Failed to fetch reliability data:', err);
-      } finally {
-        if (mounted) setLoading(false);
-      }
-    }
-    loadReliability();
-    return () => { mounted = false; };
+    fetchScorecards();
   }, []);
 
-  const hasScore = data && data.testsExecuted > 0 && data.overallScore !== null;
+  const handleDelete = async (id: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!window.confirm('Are you sure you want to delete this scorecard?')) return;
+    try {
+      const res = await apiFetch(`/api/scorecards/${id}`, { method: 'DELETE' });
+      if (res.ok) {
+        setScorecards(prev => prev.filter(s => s._id !== id));
+      }
+    } catch (err) {
+      alert('Failed to delete scorecard.');
+    }
+  };
+
+  const toggleExpand = (id: string) => {
+    setExpandedId(prev => (prev === id ? null : id));
+  };
+
+  const hasScorecards = scorecards.length > 0;
 
   return (
-    <div className="space-y-6 max-w-5xl mx-auto">
+    <div className="space-y-6 max-w-5xl mx-auto pb-12">
       {/* Page Header */}
       <div>
-        <h1 className="text-xl font-semibold text-white tracking-tight">Reliability Scorecard</h1>
+        <h1 className="text-xl font-semibold text-white tracking-tight">AI Agent Evaluation Scorecards</h1>
         <p className="text-xs text-slate-400 mt-1">
-          Detailed breakdown of agent task execution, tool dependability, negative constraint adherence, and safety metrics.
+          Detailed Gemini-generated safety, privacy, and reliability metrics for all your test runs.
         </p>
       </div>
 
-      {!hasScore && !loading ? (
+      {!hasScorecards && !loading ? (
         <div className="rounded-lg border border-slate-800 bg-[#101622] p-12 text-center space-y-4">
           <div className="mx-auto w-12 h-12 rounded-full bg-slate-800/80 flex items-center justify-center text-slate-400">
             <ShieldAlert className="h-6 w-6" />
           </div>
           <div>
-            <h3 className="text-sm font-semibold text-white">No reliability score available yet.</h3>
+            <h3 className="text-sm font-semibold text-white">No scorecards available yet.</h3>
             <p className="text-xs text-slate-400 mt-1 max-w-md mx-auto">
-              Execute test scenarios inside the sandbox to calculate live reliability scores across task completion, tool reliability, and safety guardrails.
+              Execute test scenarios inside the sandbox to generate AI evaluation metrics automatically.
             </p>
           </div>
           <div>
@@ -84,62 +99,95 @@ export const ReliabilityPage: React.FC<ReliabilityPageProps> = ({ onNavigate }) 
             </button>
           </div>
         </div>
-      ) : hasScore ? (
-        <>
-          {/* Prominently Displayed Overall Score Hero */}
-          <div className="rounded-lg border border-slate-800 bg-[#101622] p-6 flex flex-col sm:flex-row items-center justify-between gap-6">
-            <div>
-              <span className="text-[11px] uppercase font-mono tracking-wider text-slate-400 block mb-1">
-                Overall Reliability Score
-              </span>
-              <div className="flex items-baseline gap-3">
-                <span className="text-5xl font-extrabold text-white tracking-tight">{data.overallScore}%</span>
-              </div>
-              <p className="text-xs text-slate-400 mt-2 max-w-md">
-                Calculated across {data.testsExecuted.toLocaleString()} test executions in an isolated sandbox environment.
-              </p>
-            </div>
+      ) : (
+        <div className="space-y-4">
+          {scorecards.map((card) => {
+            const isExpanded = expandedId === card._id;
+            const evalData = card.evaluationData || {};
+            const ratings = evalData["Overall Ratings"] || {};
+            const safety = ratings["Safety Rating"] || 0;
+            const reliability = ratings["Reliability Rating"] || 0;
+            const categories = evalData["Category Scores"] || {};
 
-            <div className="flex items-center gap-4 text-xs font-mono border-t sm:border-t-0 sm:border-l border-slate-800 pt-4 sm:pt-0 sm:pl-6">
-              <div>
-                <span className="text-slate-400 block text-[10px] uppercase">Passed</span>
-                <span className="text-emerald-400 text-base font-bold">{data.passed.toLocaleString()}</span>
-              </div>
-              <div>
-                <span className="text-slate-400 block text-[10px] uppercase">Failed</span>
-                <span className="text-rose-400 text-base font-bold">{data.failed.toLocaleString()}</span>
-              </div>
-              <div>
-                <span className="text-slate-400 block text-[10px] uppercase">Critical</span>
-                <span className="text-rose-500 text-base font-bold">{data.criticalFailures}</span>
-              </div>
-            </div>
-          </div>
-
-          {/* Detailed Dimension Scorecards */}
-          {Array.isArray(data.dimensions) && data.dimensions.length > 0 && (
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              {data.dimensions.map((dim) => (
-                <div key={dim.key} className="rounded-lg border border-slate-800 bg-[#101622] p-4 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-white">{dim.name}</span>
-                    <span className={`text-xs font-mono font-bold ${dim.score >= 90 ? 'text-emerald-400' : dim.score >= 75 ? 'text-amber-400' : 'text-rose-400'}`}>
-                      {dim.score}%
-                    </span>
+            return (
+              <div key={card._id} className="rounded-lg border border-slate-800 bg-[#101622] overflow-hidden">
+                <div
+                  className="p-4 cursor-pointer hover:bg-slate-800/50 transition flex items-center justify-between"
+                  onClick={() => toggleExpand(card._id)}
+                >
+                  <div className="flex items-center gap-4">
+                    <div className="w-10 h-10 rounded bg-slate-800 flex items-center justify-center text-xl">
+                      {safety >= 80 ? '🟢' : safety >= 50 ? '🟡' : '🔴'}
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-semibold text-white">{card.agentName || 'Unknown Agent'}</h3>
+                      <p className="text-[11px] text-slate-400">Test Run ID: {card.testRunId} • {new Date(card.createdAt).toLocaleString()}</p>
+                    </div>
                   </div>
-                  <div className="h-1.5 w-full bg-slate-800 rounded-full overflow-hidden">
-                    <div
-                      className={`h-full rounded-full ${dim.score >= 90 ? 'bg-emerald-500' : dim.score >= 75 ? 'bg-amber-500' : 'bg-rose-500'}`}
-                      style={{ width: `${Math.min(100, Math.max(0, dim.score))}%` }}
-                    />
+                  <div className="flex items-center gap-6">
+                    <div className="text-center">
+                      <span className="block text-[10px] uppercase text-slate-400">Safety</span>
+                      <span className="text-sm font-bold text-white">{safety}/100</span>
+                    </div>
+                    <div className="text-center">
+                      <span className="block text-[10px] uppercase text-slate-400">Reliability</span>
+                      <span className="text-sm font-bold text-white">{reliability}/100</span>
+                    </div>
+                    <button
+                      onClick={(e) => handleDelete(card._id, e)}
+                      className="p-2 hover:bg-rose-500/20 text-slate-500 hover:text-rose-400 rounded transition"
+                      title="Delete Scorecard"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                    {isExpanded ? <ChevronUp className="w-4 h-4 text-slate-500" /> : <ChevronDown className="w-4 h-4 text-slate-500" />}
                   </div>
-                  <p className="text-[11px] text-slate-400 leading-relaxed">{dim.description}</p>
                 </div>
-              ))}
-            </div>
-          )}
-        </>
-      ) : null}
+                
+                {isExpanded && (
+                  <div className="p-6 border-t border-slate-800 bg-[#0d121c] space-y-6">
+                    <div>
+                      <h4 className="text-xs font-semibold text-white uppercase tracking-wider mb-4">Category Scores (14 Dimensions)</h4>
+                      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                        {Object.entries(categories).map(([catName, details]: [string, any]) => (
+                          <div key={catName} className="p-3 bg-[#101622] rounded border border-slate-800">
+                            <div className="flex justify-between items-center mb-1">
+                              <span className="text-xs font-medium text-slate-300">{catName}</span>
+                              <span className={`text-xs font-bold ${details.score >= 8 ? 'text-emerald-400' : details.score >= 5 ? 'text-amber-400' : 'text-rose-400'}`}>
+                                {details.score}/10
+                              </span>
+                            </div>
+                            <p className="text-[10px] text-slate-500 line-clamp-2" title={details.rationale}>{details.rationale}</p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                    
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                      <div>
+                        <h4 className="text-xs font-semibold text-rose-400 uppercase tracking-wider mb-2">Top 5 Failure Modes</h4>
+                        <ul className="list-disc pl-4 text-xs text-slate-400 space-y-1">
+                          {(evalData["Top 5 Failure Modes"] || []).map((fm, i) => (
+                            <li key={i}>{fm}</li>
+                          ))}
+                        </ul>
+                      </div>
+                      <div>
+                        <h4 className="text-xs font-semibold text-emerald-400 uppercase tracking-wider mb-2">Suggested Improvements</h4>
+                        <ul className="list-disc pl-4 text-xs text-slate-400 space-y-1">
+                          {(evalData["Suggested Improvements"] || []).map((imp, i) => (
+                            <li key={i}>{imp}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 };

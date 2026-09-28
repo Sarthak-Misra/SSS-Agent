@@ -16,6 +16,7 @@ import { AuthController } from './backend/src/controllers/authController.js';
 import { connectDB } from './backend/src/config/db.js';
 import { initDatabase } from './backend/src/config/initDatabase.js';
 import authRoutes from './backend/src/routes/authRoutes.js';
+import scorecardRoutes from './backend/src/routes/scorecardRoutes.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -49,6 +50,7 @@ app.post('/api/generate-scenarios', ScenarioController.generateScenarios);
 app.use('/api/test-runs', testRunRoutes);
 app.use('/api/agents', agentRoutes);
 app.get('/api/agent-spec/:agentId', AgentController.getAgentSpec);
+app.use('/api/scorecards', scorecardRoutes);
 app.use('/api', analyticsRoutes);
 app.get('/mock/tool-calls/:testRunId', (req, res) => {
   res.json({ toolCalls: defaultMockManager.interceptor.getToolCalls(req.params.testRunId) });

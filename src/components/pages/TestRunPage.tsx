@@ -28,6 +28,7 @@ export const TestRunPage: React.FC<TestRunPageProps> = ({ currentRunId, scenario
   const [selectedScenarioIndex, setSelectedScenarioIndex] = useState<number>(0);
   const [logFilter, setLogFilter] = useState<'all' | 'errors'>('all');
   const [isExecuting, setIsExecuting] = useState<boolean>(false);
+  const [isEvaluating, setIsEvaluating] = useState<boolean>(false);
 
   const logContainerRef = useRef<HTMLDivElement>(null);
   const pollTimerRef = useRef<any>(null);
@@ -189,6 +190,31 @@ export const TestRunPage: React.FC<TestRunPageProps> = ({ currentRunId, scenario
     }
   };
 
+  // Evaluate Trace using Gemini
+  const handleEvaluateTrace = async () => {
+    if (!activeRun) return;
+    setIsEvaluating(true);
+    try {
+      const res = await apiFetch(`/api/test-runs/evaluate-trace`, {
+        method: 'POST',
+        body: JSON.stringify({ trace: activeRun })
+      });
+      if (res.ok) {
+        const evaluation = await res.json();
+        console.log('EVALUATION RESULT:', evaluation);
+        alert('Evaluation completed! Check browser console for detailed JSON result.');
+      } else {
+        const err = await res.json();
+        alert(`Evaluation failed: ${err.message}`);
+      }
+    } catch (err) {
+      console.error('[TestRunPage] Evaluate trace error:', err);
+      alert('Error during evaluation');
+    } finally {
+      setIsEvaluating(false);
+    }
+  };
+
   if (!activeRun) {
     return (
       <div className="space-y-6 max-w-7xl mx-auto">
@@ -312,6 +338,14 @@ export const TestRunPage: React.FC<TestRunPageProps> = ({ currentRunId, scenario
           >
             <RotateCcw className="h-3.5 w-3.5" />
             <span>Replay</span>
+          </button>
+          <button
+            onClick={handleEvaluateTrace}
+            disabled={isExecuting || isEvaluating}
+            className="flex items-center gap-1.5 rounded-md border border-slate-700 bg-purple-600 hover:bg-purple-500 disabled:opacity-40 px-3.5 py-1.5 text-xs font-medium text-white transition-colors"
+          >
+            <CheckCircle2 className="h-3.5 w-3.5" />
+            <span>{isEvaluating ? 'Evaluating...' : 'Evaluate Trace'}</span>
           </button>
         </div>
       </div>
