@@ -42,8 +42,19 @@ app.use(cors({
 app.use(express.json());
 
 // ─── Test Execution, Scenarios, Agents & Generic Dynamic Mock Routes ───────────
+import { authMiddleware } from './backend/src/middleware/authMiddleware.js';
+import githubRoutes from './backend/src/routes/githubRoutes.js';
+import cruxRoutes from './backend/src/routes/cruxRoutes.js';
+import contractRoutes from './backend/src/routes/contractRoutes.js';
+
 app.get('/api/sandbox/health', TestRunController.getSandboxHealth);
 app.use('/api/auth', authRoutes);
+
+app.use('/api', authMiddleware);
+
+app.use('/api/github', githubRoutes);
+app.use('/api/crux', cruxRoutes);
+app.use('/api/contract', contractRoutes);
 app.use('/api/scenarios', scenarioRoutes);
 app.post('/api/generate-scenarios', ScenarioController.generateScenarios);
 app.use('/api/test-runs', testRunRoutes);
@@ -590,115 +601,6 @@ async function runGenerationPipeline(agentSpec, generationConfig) {
 }
 
 // ─── Routes ────────────────────────────────────────────────────────────────────
-
-/**
- * POST /api/generate-scenarios
- *
- * Body: { agentSpec: AgentSpecification, generationConfig: GenerationConfig }
- *
- * Returns: ScenarioGenerationResult
- */
-app.post('/api/generate-scenarios', async (req, res) => {
-  if (!ai) {
-    return res.status(503).json({
-      error: 'LLM_NOT_CONFIGURED',
-      message: 'Gemini API is not configured. Please set GEMINI_API_KEY in your environment.',
-    });
-  }
-
-  const { agentSpec, agentData, generationConfig } = req.body;
-
-  // Support legacy `agentData` field name from the frontend for backwards compatibility
-  const spec = agentSpec || agentData;
-
-  if (!spec) {
-    return res.status(400).json({
-      error: 'MISSING_AGENT_SPEC',
-      message: 'Request body must include "agentSpec" (or legacy "agentData") with agent information.',
-    });
-  }
-
-  if (!generationConfig) {
-    return res.status(400).json({
-      error: 'MISSING_GENERATION_CONFIG',
-      message: 'Request body must include "generationConfig" with scenario counts.',
-    });
-  }
-
-  // Validate agent spec has minimum required fields
-  if (!spec.name || typeof spec.name !== 'string' || spec.name.trim() === '') {
-    return res.status(400).json({
-      error: 'INVALID_AGENT_SPEC',
-      message: 'Agent specification must include a non-empty "name".',
-    });
-  }
-
-  if (!Array.isArray(spec.tools)) {
-    return res.status(400).json({
-      error: 'INVALID_AGENT_SPEC',
-      message: 'Agent specification must include a "tools" array.',
-    });
-  }
-
-  // Validate generation config counts
-  const normalCount = Math.max(0, parseInt(generationConfig.normalCount) || 0);
-  const edgeCount = Math.max(0, parseInt(generationConfig.edgeCount) || 0);
-  const failureCount = Math.max(0, parseInt(generationConfig.failureCount) || 0);
-  const adversarialCount = Math.max(0, parseInt(generationConfig.adversarialCount) || 0);
-  const total = normalCount + edgeCount + failureCount + adversarialCount;
-
-  if (total === 0) {
-    return res.status(400).json({
-      error: 'INVALID_GENERATION_CONFIG',
-      message: 'Total scenario count must be greater than 0.',
-    });
-  }
-
-  if (total > 50) {
-    return res.status(400).json({
-      error: 'INVALID_GENERATION_CONFIG',
-      message: 'Total scenario count cannot exceed 50 per request to avoid LLM rate limits.',
-    });
-  }
-
-  const normalizedConfig = { normalCount, edgeCount, failureCount, adversarialCount };
-
-  try {
-    const result = await runGenerationPipeline(spec, normalizedConfig);
-    return res.json(result);
-  } catch (err) {
-    console.error('[server] Generation pipeline error:', err.message);
-
-    // Map known error types to appropriate HTTP status codes
-    if (err.message?.includes('LLM failed after')) {
-      return res.status(502).json({
-        error: 'LLM_GENERATION_FAILED',
-        message: 'The AI model failed to generate valid scenarios after multiple attempts. Please try again.',
-      });
-    }
-
-    if (err.message?.includes('quota') || err.message?.includes('rate limit') || err.message?.includes('429')) {
-      return res.status(429).json({
-        error: 'RATE_LIMIT_EXCEEDED',
-        message: 'API rate limit reached. Please wait before retrying.',
-      });
-    }
-
-    if (err.message?.includes('timeout') || err.message?.includes('ETIMEDOUT')) {
-      return res.status(504).json({
-        error: 'LLM_TIMEOUT',
-        message: 'The AI model request timed out. Please try again.',
-      });
-    }
-
-    return res.status(500).json({
-      error: 'INTERNAL_ERROR',
-      message: 'An unexpected error occurred during scenario generation. Please try again.',
-    });
-  }
-});
-
-
 
 /**
  * GET /api/health

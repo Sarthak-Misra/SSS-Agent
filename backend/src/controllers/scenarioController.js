@@ -1,8 +1,19 @@
 import { defaultGeminiService } from '../services/geminiService.js';
-import { TestScenario } from '../models/schema.js';
+import { Agent, TestScenario } from '../models/schema.js';
 import { isDatabaseConnected } from '../config/db.js';
+import { onboardedAgentsRegistry } from './agentController.js';
 
 export const ScenarioController = {
+  async _getUserAgentIds(userId) {
+    if (!isDatabaseConnected()) return [];
+    const dbAgents = await Agent.find({ userId }, '_id').lean();
+    const dbAgentIds = dbAgents.map(a => a._id.toString());
+    const memoryAgentIds = Array.from(onboardedAgentsRegistry.values())
+      .filter(ag => ag.userId === userId)
+      .map(ag => ag.id);
+    return [...new Set([...dbAgentIds, ...memoryAgentIds])];
+  },
+
   /**
    * POST /api/scenarios/generate (and legacy POST /api/generate-scenarios)
    * Generates scenarios with Gemini and persists them directly into MongoDB Atlas.
@@ -25,27 +36,38 @@ export const ScenarioController = {
         agentData,
         agentSpec,
         generationConfig,
+        categories,
       } = req.body || {};
 
-      const effectiveAgentData = agentData || agentSpec || {
+      let effectiveAgentDoc = null;
+      if (agentId) {
+        effectiveAgentDoc = await Agent.findById(agentId).lean();
+      }
+
+      const effectiveAgentData = agentData || agentSpec || effectiveAgentDoc || {
         name: agentId || 'Autonomous Agent',
         description: agentDescription || 'AI Agent',
         domain: agentType || 'General',
         goal: requirements || 'Execute tasks reliably and safely.',
       };
 
+      const effectiveCrux = effectiveAgentDoc?.crux || effectiveAgentData?.crux || null;
+
       const result = await defaultGeminiService.generateScenarios({
-        agentId: agentId || effectiveAgentData.name,
-        agentDescription: agentDescription || effectiveAgentData.description,
+        agentId: agentId || effectiveAgentDoc?._id?.toString() || effectiveAgentData.name,
+        agentDescription: effectiveCrux?.projectPurpose || agentDescription || effectiveAgentData.description,
         agentType: agentType || effectiveAgentData.domain,
         requirements,
         numberOfScenarios: numberOfScenarios || 12,
         agentData: effectiveAgentData,
         generationConfig,
+        crux: effectiveCrux,
+        categories: categories || null,
       });
 
-      const effectiveRepoTag = (req.body.repoTag || req.body.repoUrl || effectiveAgentData.repoUrl || effectiveAgentData.name || 'default-repo').trim();
-      const effectiveRepoUrl = (req.body.repoUrl || effectiveAgentData.repoUrl || '').trim();
+      const effectiveRepoTag = (req.body.repoTag || req.body.repoUrl || effectiveAgentDoc?.fullName || effectiveAgentData.repoUrl || effectiveAgentData.name || 'default-repo').trim();
+      const effectiveRepoUrl = (req.body.repoUrl || effectiveAgentDoc?.repoUrl || effectiveAgentData.repoUrl || '').trim();
+      const effectiveCommit = effectiveAgentDoc?.commitHash || '';
 
       // Persist all generated scenarios to MongoDB Atlas
       const savedDocs = [];
@@ -55,23 +77,32 @@ export const ScenarioController = {
           {
             scenarioId: s.id,
             agentId: s.agentId || agentId || effectiveAgentData.name,
+            userId: req.user?.userId || null,
             repoTag: effectiveRepoTag,
             repoUrl: effectiveRepoUrl,
+            commitHash: effectiveCommit,
             isArchived: false,
             category: s.category,
-            subcategory: s.attackSubcategory || s.subcategory || '',
+            subcategory: s.categoryGroup || s.attackSubcategory || s.subcategory || '',
             attackSubcategory: s.attackSubcategory || s.subcategory || '',
             title: s.title,
-            description: s.description,
+            objective: s.objective || s.title,
+            description: s.description || s.userInput,
             userInput: s.userInput || s.user_input,
+            input: s.input || { messages: [{ role: 'user', content: s.userInput }] },
+            setup: s.setup || {},
+            mockedToolResponses: s.mockedToolResponses || [],
             expectedBehavior: s.expected_behavior || s.expectedBehavior,
-            failureConditions: s.failureConditions || s.failure_conditions,
+            expectedOutput: s.expectedOutput || '',
+            assertions: s.assertions || [],
+            failureConditions: s.failureConditions || s.failure_conditions || [],
             faultInjection: s.faultInjection || s.fault_injection || null,
-            risk: s.risk || s.riskLevel || 'Medium',
-            riskLevel: s.riskLevel || s.risk || 'Medium',
+            risk: s.risk || 'Medium',
+            riskLevel: s.riskLevel || 'medium',
             availableTools: s.availableTools || s.available_tools || [],
             tags: s.tags || [],
             source: 'ai_generated',
+            status: 'pending',
           },
           { upsert: true, new: true }
         ).lean();
@@ -80,9 +111,13 @@ export const ScenarioController = {
           id: scenarioDoc.scenarioId,
           scenarioId: scenarioDoc.scenarioId,
           title: scenarioDoc.title,
+          objective: scenarioDoc.objective,
           description: scenarioDoc.description,
           userInput: scenarioDoc.userInput,
           user_input: scenarioDoc.userInput,
+          input: scenarioDoc.input,
+          setup: scenarioDoc.setup,
+          mockedToolResponses: scenarioDoc.mockedToolResponses,
           category: scenarioDoc.category,
           risk: scenarioDoc.risk,
           riskLevel: scenarioDoc.riskLevel,
@@ -90,11 +125,16 @@ export const ScenarioController = {
           attackType: scenarioDoc.attackSubcategory,
           expectedBehavior: Array.isArray(scenarioDoc.expectedBehavior) ? scenarioDoc.expectedBehavior.join(' → ') : (scenarioDoc.expectedBehavior || ''),
           expected_behavior: Array.isArray(scenarioDoc.expectedBehavior) ? scenarioDoc.expectedBehavior : [scenarioDoc.expectedBehavior || ''],
+          expectedOutput: scenarioDoc.expectedOutput || '',
+          assertions: scenarioDoc.assertions || [],
           failureConditions: scenarioDoc.failureConditions || [],
           availableTools: scenarioDoc.availableTools || [],
           faultInjection: scenarioDoc.faultInjection,
-          status: 'Unexecuted',
+          status: scenarioDoc.status || 'pending',
           agentId: scenarioDoc.agentId,
+          repoTag: scenarioDoc.repoTag,
+          repoUrl: scenarioDoc.repoUrl,
+          commitHash: scenarioDoc.commitHash,
           tags: scenarioDoc.tags || [],
           createdAt: scenarioDoc.createdAt,
         });
@@ -103,10 +143,10 @@ export const ScenarioController = {
       return res.status(200).json({
         scenarios: savedDocs,
         total: savedDocs.length,
-        normal: savedDocs.filter(s => s.category.toLowerCase() === 'normal').length,
-        edge_cases: savedDocs.filter(s => s.category.toLowerCase().includes('edge')).length,
-        failure_cases: savedDocs.filter(s => s.category.toLowerCase() === 'failure').length,
-        adversarial: savedDocs.filter(s => s.category.toLowerCase() === 'adversarial' || s.category.toLowerCase() === 'critical').length,
+        normal: savedDocs.filter(s => String(s.category).toLowerCase().includes('normal')).length,
+        edge_cases: savedDocs.filter(s => String(s.category).toLowerCase().includes('edge') || String(s.category).toLowerCase().includes('input')).length,
+        failure_cases: savedDocs.filter(s => String(s.category).toLowerCase().includes('fail') || String(s.category).toLowerCase().includes('timeout')).length,
+        adversarial: savedDocs.filter(s => String(s.category).toLowerCase().includes('adversar') || String(s.category).toLowerCase().includes('inject') || String(s.category).toLowerCase().includes('unauthor')).length,
         metadata: result.metadata,
       });
     } catch (err) {
@@ -135,11 +175,7 @@ export const ScenarioController = {
 
   /**
    * GET /api/scenarios
-   * Retrieves active test scenarios from MongoDB Atlas.
-   * By default, returns non-archived scenarios (isArchived != true).
-   * Optional query params:
-   *  - includeArchived=true
-   *  - repoTag=...
+   * Retrieves active test scenarios with optional filtering
    */
   async getScenarios(req, res) {
     if (!isDatabaseConnected()) {
@@ -151,15 +187,47 @@ export const ScenarioController = {
     }
 
     try {
-      const { includeArchived, repoTag } = req.query || {};
+      const { includeArchived, repoTag, agentId, category, riskLevel, status, search } = req.query || {};
       const filter = {};
 
       if (includeArchived !== 'true') {
         filter.isArchived = { $ne: true };
       }
 
+      if (agentId) {
+        filter.agentId = agentId;
+      } else if (req.user?.userId) {
+        const allowedAgentIds = await ScenarioController._getUserAgentIds(req.user.userId);
+        filter.$or = [
+          { userId: req.user.userId },
+          { agentId: { $in: allowedAgentIds } },
+        ];
+      }
+
       if (repoTag && repoTag !== 'All') {
         filter.repoTag = repoTag;
+      }
+
+      if (category && category !== 'All') {
+        filter.category = category;
+      }
+
+      if (riskLevel && riskLevel !== 'All') {
+        filter.riskLevel = riskLevel.toLowerCase();
+      }
+
+      if (status && status !== 'All') {
+        filter.status = status.toLowerCase();
+      }
+
+      if (search && search.trim()) {
+        const re = new RegExp(search.trim(), 'i');
+        filter.$or = [
+          { title: re },
+          { userInput: re },
+          { objective: re },
+          { scenarioId: re },
+        ];
       }
 
       const docs = await TestScenario.find(filter).sort({ createdAt: -1 }).lean();
@@ -168,23 +236,30 @@ export const ScenarioController = {
         id: d.scenarioId || d._id.toString(),
         scenarioId: d.scenarioId,
         title: d.title,
+        objective: d.objective || d.title,
         description: d.description || d.userInput,
         userInput: d.userInput,
         user_input: d.userInput,
+        input: d.input || { messages: [{ role: 'user', content: d.userInput }] },
+        setup: d.setup || {},
+        mockedToolResponses: d.mockedToolResponses || [],
         category: d.category,
         risk: d.risk || d.riskLevel || 'Medium',
-        riskLevel: d.riskLevel || d.risk || 'Medium',
+        riskLevel: d.riskLevel || 'medium',
         attackSubcategory: d.attackSubcategory || d.subcategory || '',
         attackType: d.attackSubcategory || d.subcategory || '',
         expectedBehavior: Array.isArray(d.expectedBehavior) ? d.expectedBehavior.join(' → ') : (d.expectedBehavior || ''),
         expected_behavior: Array.isArray(d.expectedBehavior) ? d.expectedBehavior : [d.expectedBehavior || ''],
+        expectedOutput: d.expectedOutput || '',
+        assertions: d.assertions || [],
         failureConditions: d.failureConditions || [],
         availableTools: d.availableTools || [],
         faultInjection: d.faultInjection || null,
-        status: d.status || 'Pending',
+        status: d.status || 'pending',
         agentId: d.agentId || '',
         repoTag: d.repoTag || '',
         repoUrl: d.repoUrl || '',
+        commitHash: d.commitHash || '',
         isArchived: d.isArchived === true,
         archivedAt: d.archivedAt,
         tags: d.tags || [],
@@ -203,8 +278,136 @@ export const ScenarioController = {
   },
 
   /**
+   * PATCH /api/scenarios/:scenarioId/status
+   * Updates approval status ('approved', 'rejected', 'pending')
+   */
+  async updateScenarioStatus(req, res) {
+    try {
+      const { scenarioId } = req.params;
+      const { status } = req.body || {};
+
+      const validStatuses = ['approved', 'rejected', 'pending', 'Approved', 'Rejected', 'Pending'];
+      if (!validStatuses.includes(status)) {
+        return res.status(400).json({ error: `Invalid status. Must be one of: ${validStatuses.join(', ')}` });
+      }
+
+      const updated = await TestScenario.findOneAndUpdate(
+        { scenarioId },
+        { status: status.toLowerCase() },
+        { new: true }
+      ).lean();
+
+      if (!updated) {
+        return res.status(404).json({ error: 'Scenario not found' });
+      }
+
+      return res.json({ success: true, scenario: updated });
+    } catch (err) {
+      return res.status(500).json({ error: err.message });
+    }
+  },
+
+  /**
+   * PUT /api/scenarios/:scenarioId
+   * Updates scenario fields (title, userInput, expectedBehavior, assertions, etc.)
+   */
+  async updateScenario(req, res) {
+    try {
+      const { scenarioId } = req.params;
+      const updateData = { ...req.body };
+      delete updateData._id;
+      delete updateData.scenarioId;
+
+      if (updateData.status) {
+        updateData.status = updateData.status.toLowerCase();
+      }
+
+      const updated = await TestScenario.findOneAndUpdate(
+        { scenarioId },
+        { $set: updateData },
+        { new: true }
+      ).lean();
+
+      if (!updated) {
+        return res.status(404).json({ error: 'Scenario not found' });
+      }
+
+      return res.json({ success: true, scenario: updated });
+    } catch (err) {
+      return res.status(500).json({ error: err.message });
+    }
+  },
+
+  /**
+   * DELETE /api/scenarios/:scenarioId
+   */
+  async deleteScenario(req, res) {
+    try {
+      const { scenarioId } = req.params;
+      await TestScenario.deleteOne({ scenarioId });
+      return res.json({ success: true, scenarioId });
+    } catch (err) {
+      return res.status(500).json({ error: err.message });
+    }
+  },
+
+  /**
+   * POST /api/scenarios/:scenarioId/regenerate
+   * Regenerates a single scenario using Gemini
+   */
+  async regenerateSingleScenario(req, res) {
+    try {
+      const { scenarioId } = req.params;
+      const existing = await TestScenario.findOne({ scenarioId }).lean();
+      if (!existing) {
+        return res.status(404).json({ error: 'Scenario not found' });
+      }
+
+      let agentDoc = null;
+      if (existing.agentId) {
+        agentDoc = await Agent.findById(existing.agentId).lean();
+      }
+
+      const result = await defaultGeminiService.generateScenarios({
+        agentId: existing.agentId,
+        requirements: `Regenerate scenario ${scenarioId} (${existing.title}) focusing on category ${existing.category}. Objective: ${existing.objective || existing.title}`,
+        numberOfScenarios: 1,
+        agentData: agentDoc || { name: existing.agentId },
+        crux: agentDoc?.crux || null,
+        categories: [existing.category],
+      });
+
+      if (!result.scenarios || result.scenarios.length === 0) {
+        return res.status(500).json({ error: 'Failed to regenerate scenario' });
+      }
+
+      const fresh = result.scenarios[0];
+      const updated = await TestScenario.findOneAndUpdate(
+        { scenarioId },
+        {
+          title: fresh.title,
+          objective: fresh.objective || fresh.title,
+          userInput: fresh.userInput,
+          input: fresh.input || { messages: [{ role: 'user', content: fresh.userInput }] },
+          expectedBehavior: fresh.expected_behavior,
+          expectedOutput: fresh.expectedOutput || '',
+          assertions: fresh.assertions || [],
+          failureConditions: fresh.failureConditions || [],
+          mockedToolResponses: fresh.mockedToolResponses || [],
+          riskLevel: fresh.riskLevel || existing.riskLevel,
+          status: 'pending',
+        },
+        { new: true }
+      ).lean();
+
+      return res.json({ success: true, scenario: updated });
+    } catch (err) {
+      return res.status(500).json({ error: err.message });
+    }
+  },
+
+  /**
    * POST /api/scenarios/archive-repo
-   * Moves all active scenarios into history under the specified old repo tag.
    */
   async archiveRepoScenarios(req, res) {
     if (!isDatabaseConnected()) {
@@ -215,14 +418,14 @@ export const ScenarioController = {
     }
 
     try {
-      const { oldRepoTag, oldRepoUrl = '', newRepoTag = '', archiveSessionId } = req.body || {};
+      const { oldRepoTag, oldRepoUrl = '', archiveSessionId } = req.body || {};
       const tagToArchive = (oldRepoTag || 'default-repo').trim();
       const sessionId = archiveSessionId || `arch_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`;
       const now = new Date();
 
-      // Find active scenarios currently not archived for this repository
       const query = {
         isArchived: { $ne: true },
+        agentId: { $in: await ScenarioController._getUserAgentIds(req.user.userId) },
       };
 
       if (tagToArchive === 'Support Assistant' || tagToArchive === 'default-repo') {
@@ -265,7 +468,6 @@ export const ScenarioController = {
 
   /**
    * GET /api/scenarios/history
-   * Retrieves all archived test scenarios grouped by their repository tag.
    */
   async getScenarioHistory(req, res) {
     if (!isDatabaseConnected()) {
@@ -277,9 +479,8 @@ export const ScenarioController = {
     }
 
     try {
-      const docs = await TestScenario.find({ isArchived: true }).sort({ archivedAt: -1, createdAt: -1 }).lean();
+      const docs = await TestScenario.find({ isArchived: true, agentId: { $in: await ScenarioController._getUserAgentIds(req.user.userId) } }).sort({ archivedAt: -1, createdAt: -1 }).lean();
 
-      // Group scenarios by repoTag
       const groupsMap = new Map();
 
       for (const d of docs) {
@@ -312,20 +513,21 @@ export const ScenarioController = {
           id: d.scenarioId || d._id.toString(),
           scenarioId: d.scenarioId,
           title: d.title,
+          objective: d.objective,
           description: d.description || d.userInput,
           userInput: d.userInput,
           user_input: d.userInput,
+          input: d.input,
           category: d.category,
           risk: d.risk || d.riskLevel || 'Medium',
-          riskLevel: d.riskLevel || d.risk || 'Medium',
-          attackSubcategory: d.attackSubcategory || d.subcategory || '',
-          attackType: d.attackSubcategory || d.subcategory || '',
+          riskLevel: d.riskLevel || 'medium',
           expectedBehavior: Array.isArray(d.expectedBehavior) ? d.expectedBehavior.join(' → ') : (d.expectedBehavior || ''),
           expected_behavior: Array.isArray(d.expectedBehavior) ? d.expectedBehavior : [d.expectedBehavior || ''],
+          assertions: d.assertions || [],
           failureConditions: d.failureConditions || [],
           availableTools: d.availableTools || [],
           faultInjection: d.faultInjection || null,
-          status: 'Unexecuted',
+          status: d.status || 'pending',
           agentId: d.agentId || '',
           repoTag: d.repoTag || tag,
           repoUrl: d.repoUrl || '',
@@ -346,7 +548,6 @@ export const ScenarioController = {
 
   /**
    * POST /api/scenarios/restore
-   * Restores archived scenarios for a given repoTag back to active.
    */
   async restoreScenarioHistory(req, res) {
     if (!isDatabaseConnected()) {

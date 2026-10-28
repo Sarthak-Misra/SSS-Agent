@@ -15,16 +15,29 @@ const UserSchema = new Schema({
   passwordHash: { type: String, required: true },
   role: { type: String, enum: ['admin', 'member', 'viewer'], default: 'member' },
   organizationId: { type: Schema.Types.ObjectId, ref: 'Organization' },
+  githubToken: { type: String, default: null }, // Backend-only, never exposed in frontend
+  githubUsername: { type: String, default: null },
+  githubAvatar: { type: String, default: null },
+  githubConnectedAt: { type: Date, default: null },
 }, { timestamps: true });
 
-// 3. Agent Model
+// 3. Agent Model (Projects & Connected Repositories)
 const AgentSchema = new Schema({
   organizationId: { type: Schema.Types.ObjectId, ref: 'Organization' },
+  userId: { type: Schema.Types.ObjectId, ref: 'User', index: true },
   name: { type: String, required: true, index: true },
+  owner: { type: String },
+  repoName: { type: String },
+  fullName: { type: String },
   description: { type: String },
   domain: { type: String },
   repoUrl: { type: String },
+  defaultBranch: { type: String, default: 'main' },
   branch: { type: String, default: 'main' },
+  commitHash: { type: String, default: '' },
+  commitMessage: { type: String, default: '' },
+  language: { type: String, default: '' },
+  isPrivate: { type: Boolean, default: false },
   runtime: { type: String },
   framework: { type: String },
   entryPoint: { type: String },
@@ -34,11 +47,14 @@ const AgentSchema = new Schema({
   agentType: { type: String, enum: ['fixture', 'repository'], default: 'repository' },
   source: { type: String, default: 'repository' }, // 'github', 'repository', 'fixture'
   status: { type: String, default: 'READY' }, // REGISTERED, CLONING, CLONED, ANALYZING, ANALYZED, PREPARING, READY, FAILED
+  analysisStatus: { type: String, default: 'IDLE' }, // IDLE, ANALYZING, ANALYZED, FAILED
   workspaceDir: { type: String },
   workspaceId: { type: String },
   onboardingLogs: { type: [String], default: [] },
   errorMessage: { type: String },
   manifest: { type: Schema.Types.Mixed },
+  crux: { type: Schema.Types.Mixed, default: null },
+  cruxHistory: { type: [Schema.Types.Mixed], default: [] },
 }, { timestamps: true });
 
 // 4. AgentVersion Model
@@ -60,17 +76,24 @@ const TestScenarioSchema = new Schema({
   scenarioId: { type: String, required: true, unique: true, index: true },
   agentId: { type: String, index: true },
   agentVersionId: { type: String },
-  category: { type: String, required: true, index: true }, // normal, edge_case, failure, adversarial, high_risk, critical
+  userId: { type: Schema.Types.ObjectId, ref: 'User', index: true },
+  category: { type: String, required: true, index: true }, // 15 categories, or normal, edge_case, failure, adversarial, high_risk, critical
   subcategory: { type: String },
   attackSubcategory: { type: String },
   title: { type: String, required: true },
+  objective: { type: String, default: '' },
   description: { type: String },
   difficulty: { type: String, default: 'medium' },
   userInput: { type: String, required: true },
+  setup: { type: Schema.Types.Mixed, default: {} },
+  input: { type: Schema.Types.Mixed, default: {} },
+  mockedToolResponses: { type: [Schema.Types.Mixed], default: [] },
   preconditions: { type: [String], default: [] },
   context: { type: Schema.Types.Mixed, default: {} },
   availableTools: { type: [String], default: [] },
   expectedBehavior: { type: Schema.Types.Mixed, default: [] },
+  expectedOutput: { type: String, default: '' },
+  assertions: { type: [Schema.Types.Mixed], default: [] },
   failureConditions: { type: [String], default: [] },
   faultInjection: { type: Schema.Types.Mixed, default: null },
   risk: { type: String, default: 'medium' },
@@ -79,10 +102,12 @@ const TestScenarioSchema = new Schema({
   tags: { type: [String], default: [] },
   attackVector: { type: String },
   source: { type: String, default: 'ai_generated' },
-  status: { type: String, default: 'Pending', index: true },
+  status: { type: String, default: 'pending', index: true }, // 'pending', 'approved', 'rejected', 'Pending'
   lastRunAt: { type: Date },
   repoUrl: { type: String, default: '', index: true },
   repoTag: { type: String, default: '', index: true },
+  commitHash: { type: String, default: '' },
+  cruxVersion: { type: String, default: '' },
   isArchived: { type: Boolean, default: false, index: true },
   archivedAt: { type: Date },
   archiveSessionId: { type: String, index: true },

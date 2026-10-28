@@ -68,6 +68,7 @@ export const AgentController = {
             isTrustedFixture: false,
             status: 'CLONING',
             onboardingLogs,
+            userId: req.user.userId,
           });
           agentId = agentDoc._id.toString();
         } catch { /* proceed with in-memory if DB fails */ }
@@ -142,6 +143,7 @@ export const AgentController = {
       const agentRecord = {
         id: agentId,
         agentId,
+        userId: req.user.userId,
         name: `${owner}/${repoName}`,
         description: `Public GitHub Agent (${manifest.language} / ${manifest.framework})`,
         domain: manifest.framework || 'General',
@@ -278,15 +280,18 @@ export const AgentController = {
   async getGitHubAgentStatus(req, res) {
     const { id } = req.params;
     let agent = onboardedAgentsRegistry.get(id);
+    if (agent && agent.userId && agent.userId !== req.user.userId) {
+      agent = null;
+    }
 
     if (!agent && isDatabaseConnected()) {
       try {
         let dbDoc = null;
         if (id.match(/^[0-9a-fA-F]{24}$/)) {
-          dbDoc = await Agent.findById(id).lean();
+          dbDoc = await Agent.findOne({ _id: id, userId: req.user.userId }).lean();
         }
         if (!dbDoc) {
-          dbDoc = await Agent.findOne({ name: id }).lean();
+          dbDoc = await Agent.findOne({ name: id, userId: req.user.userId }).lean();
         }
         if (dbDoc) {
           agent = {
@@ -383,7 +388,9 @@ export const AgentController = {
    * Retrieves all agents and their latest version metadata.
    */
   async listAgents(req, res) {
-    const memoryAgents = Array.from(onboardedAgentsRegistry.values()).map(ag => ({
+    const memoryAgents = Array.from(onboardedAgentsRegistry.values())
+      .filter(ag => !ag.userId || ag.userId === req.user.userId)
+      .map(ag => ({
       id: ag.id,
       agentId: ag.id,
       name: ag.name,
@@ -418,7 +425,7 @@ export const AgentController = {
     }
 
     try {
-      let agents = await Agent.find().sort({ createdAt: -1 }).lean();
+      let agents = await Agent.find({ userId: req.user.userId }).sort({ createdAt: -1 }).lean();
 
       const result = [];
       const seenIds = new Set();
@@ -454,6 +461,15 @@ export const AgentController = {
           agentType: ag.agentType || (ag.isTrustedFixture ? 'fixture' : 'repository'),
           source: ag.source || (ag.repoUrl ? 'GitHub' : 'fixture'),
           status: ag.status || 'READY',
+          analysisStatus: ag.analysisStatus || (ag.crux ? 'ANALYZED' : 'IDLE'),
+          crux: ag.crux || null,
+          owner: ag.owner || (ag.name.includes('/') ? ag.name.split('/')[0] : ''),
+          repoName: ag.repoName || (ag.name.includes('/') ? ag.name.split('/')[1] : ag.name),
+          fullName: ag.fullName || ag.name,
+          commitHash: ag.commitHash || '',
+          commitMessage: ag.commitMessage || '',
+          language: ag.language || ag.domain || '',
+          isPrivate: !!ag.isPrivate,
           missingVariables: manifest.missingVariables || ag.manifest?.missingVariables || [],
           envRequirements: manifest.envRequirements || ag.manifest?.envRequirements || [],
           systemPrompt: latest.systemPrompt || '',
@@ -488,7 +504,7 @@ export const AgentController = {
 
     // Check memory registry first
     const memAgent = onboardedAgentsRegistry.get(agentId);
-    if (memAgent) {
+    if (memAgent && (!memAgent.userId || memAgent.userId === req.user.userId)) {
       return res.json({
         id: memAgent.id,
         name: memAgent.name,
@@ -529,10 +545,10 @@ export const AgentController = {
     try {
       let agent = null;
       if (agentId.match(/^[0-9a-fA-F]{24}$/)) {
-        agent = await Agent.findById(agentId).lean();
+        agent = await Agent.findOne({ _id: agentId, userId: req.user.userId }).lean();
       }
       if (!agent) {
-        agent = await Agent.findOne({ name: agentId }).lean();
+        agent = await Agent.findOne({ name: agentId, userId: req.user.userId }).lean();
       }
 
       if (!agent) {
@@ -612,7 +628,7 @@ export const AgentController = {
         return res.status(400).json({ error: 'INVALID_NAME', message: 'Agent name is required.' });
       }
 
-      let agent = await Agent.findOne({ name: name.trim() });
+      let agent = await Agent.findOne({ name: name.trim(), userId: req.user.userId });
       if (!agent) {
         agent = await Agent.create({
           name: name.trim(),
@@ -624,6 +640,7 @@ export const AgentController = {
           framework: framework || manifest?.framework || 'generic',
           entryPoint: entryPoint || manifest?.entryPoint || '',
           manifest: manifest || null,
+          userId: req.user.userId,
         });
       } else {
         agent.description = description || agent.description;
@@ -686,15 +703,19 @@ export const AgentController = {
       const suppliedEnv = req.body.environment || req.body.env || {};
 
       let agent = onboardedAgentsRegistry.get(id);
+      if (agent && agent.userId && agent.userId !== req.user.userId) {
+        agent = null;
+      }
+      
       let dbAgent = null;
 
       if (isDatabaseConnected()) {
         try {
           if (id.match(/^[0-9a-fA-F]{24}$/)) {
-            dbAgent = await Agent.findById(id);
+            dbAgent = await Agent.findOne({ _id: id, userId: req.user.userId });
           }
           if (!dbAgent) {
-            dbAgent = await Agent.findOne({ name: id });
+            dbAgent = await Agent.findOne({ name: id, userId: req.user.userId });
           }
         } catch {}
       }

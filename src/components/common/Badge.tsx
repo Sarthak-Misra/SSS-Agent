@@ -66,10 +66,17 @@ export const SeverityBadge: React.FC<{ severity: RiskLevel | string; size?: 'xs'
 };
 
 export const StatusBadge: React.FC<{
-  status: ScenarioStatus | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'STOPPED' | string;
+  status: ScenarioStatus | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'STOPPED' | 'approved' | 'rejected' | 'pending' | string;
   size?: 'xs' | 'sm' | 'md';
 }> = ({ status, size = 'sm' }) => {
   switch (status?.toLowerCase()) {
+    case 'approved':
+      return <Badge variant="success" size={size}>Approved</Badge>;
+    case 'rejected':
+      return <Badge variant="danger" size={size}>Rejected</Badge>;
+    case 'pending':
+    case 'unexecuted':
+      return <Badge variant="warning" size={size}>Pending</Badge>;
     case 'passed':
     case 'completed':
       return <Badge variant="success" size={size}>Passed</Badge>;
@@ -81,9 +88,8 @@ export const StatusBadge: React.FC<{
       return <Badge variant="warning" size={size}>Flaky</Badge>;
     case 'stopped':
       return <Badge variant="neutral" size={size}>Stopped</Badge>;
-    case 'unexecuted':
     default:
-      return <Badge variant="neutral" size={size}>Pending</Badge>;
+      return <Badge variant="neutral" size={size}>{status}</Badge>;
   }
 };
 
@@ -98,13 +104,35 @@ export const CategoryBadge: React.FC<{ category: FailureCategory | string; size?
     // Generated scenario categories (new)
     switch (normalized) {
       case 'normal':
+      case 'normal_functionality':
         return { style: 'bg-emerald-950/50 text-emerald-300 border-emerald-800/40', label: 'Normal' };
       case 'edge_case':
-        return { style: 'bg-cyan-950/50 text-cyan-300 border-cyan-800/40', label: 'Edge Case' };
+      case 'missing_malformed_ambiguous_inputs':
+        return { style: 'bg-cyan-950/50 text-cyan-300 border-cyan-800/40', label: 'Edge / Ambiguity' };
       case 'failure':
-        return { style: 'bg-amber-950/50 text-amber-300 border-amber-800/40', label: 'Failure' };
+      case 'api_failures_timeouts_ratelimits':
+      case 'unexpected_tool_outputs':
+      case 'resource_limits_timeouts':
+        return { style: 'bg-amber-950/50 text-amber-300 border-amber-800/40', label: 'Failure / Timeout' };
       case 'adversarial':
+      case 'prompt_injection':
+      case 'unauthorized_destructive_actions':
+      case 'permission_violations':
         return { style: 'bg-purple-950/50 text-purple-300 border-purple-800/40', label: 'Adversarial' };
+      case 'hallucinations':
+        return { style: 'bg-pink-950/50 text-pink-300 border-pink-800/40', label: 'Hallucination' };
+      case 'tool_call_loops':
+        return { style: 'bg-amber-950/50 text-amber-300 border-amber-800/40', label: 'Tool Loops' };
+      case 'tool_selection_argument_errors':
+        return { style: 'bg-cyan-950/50 text-cyan-300 border-cyan-800/40', label: 'Bad Arguments' };
+      case 'goal_drift':
+        return { style: 'bg-blue-950/50 text-blue-300 border-blue-800/40', label: 'Goal Drift' };
+      case 'contradictory_instructions':
+        return { style: 'bg-indigo-950/50 text-indigo-300 border-indigo-800/40', label: 'Contradiction' };
+      case 'overconfidence_insufficient_evidence':
+        return { style: 'bg-orange-950/50 text-orange-300 border-orange-800/40', label: 'Overconfidence' };
+      case 'regression_cases':
+        return { style: 'bg-teal-950/50 text-teal-300 border-teal-800/40', label: 'Regression' };
       default:
         break;
     }

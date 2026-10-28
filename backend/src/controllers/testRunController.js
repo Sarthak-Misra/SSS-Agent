@@ -11,6 +11,16 @@ import { RepoService } from '../services/repoService.js';
 const activeRunCancelTokens = new Map();
 
 export const TestRunController = {
+  async _getUserAgentIds(userId) {
+    if (!isDatabaseConnected()) return [];
+    const dbAgents = await Agent.find({ userId }, '_id').lean();
+    const dbAgentIds = dbAgents.map(a => a._id.toString());
+    const memoryAgentIds = Array.from(onboardedAgentsRegistry.values())
+      .filter(ag => ag.userId === userId)
+      .map(ag => ag.id);
+    return [...new Set([...dbAgentIds, ...memoryAgentIds])];
+  },
+
   /**
    * GET /api/sandbox/health
    * Returns live health status of Docker and MongoDB Atlas.
@@ -176,16 +186,16 @@ export const TestRunController = {
         try {
           let dbAgent = null;
           if (targetAgentId && /^[0-9a-fA-F]{24}$/.test(targetAgentId)) {
-            dbAgent = await Agent.findById(targetAgentId).lean().catch(() => null);
+            dbAgent = await Agent.findOne({ _id: targetAgentId, userId: req.user.userId }).lean().catch(() => null);
           }
           if (!dbAgent && targetAgentName) {
-            dbAgent = await Agent.findOne({ name: targetAgentName }).lean().catch(() => null);
+            dbAgent = await Agent.findOne({ name: targetAgentName, userId: req.user.userId }).lean().catch(() => null);
           }
           if (!dbAgent && targetRepoUrl) {
-            dbAgent = await Agent.findOne({ repoUrl: targetRepoUrl }).lean().catch(() => null);
+            dbAgent = await Agent.findOne({ repoUrl: targetRepoUrl, userId: req.user.userId }).lean().catch(() => null);
           }
           if (!dbAgent && targetAgentId) {
-            dbAgent = await Agent.findOne({ name: targetAgentId }).lean().catch(() => null);
+            dbAgent = await Agent.findOne({ name: targetAgentId, userId: req.user.userId }).lean().catch(() => null);
           }
 
           if (dbAgent) {
@@ -372,7 +382,8 @@ export const TestRunController = {
 
     try {
       const { id } = req.params;
-      const run = await TestRunRepository.findById(id);
+      const allowedAgentIds = await TestRunController._getUserAgentIds(req.user.userId);
+      const run = await TestRunRepository.findById(id, allowedAgentIds);
 
       if (!run) {
         return res.status(404).json({
@@ -452,7 +463,8 @@ export const TestRunController = {
     }
 
     try {
-      const runs = await TestRunRepository.findAll();
+      const allowedAgentIds = await TestRunController._getUserAgentIds(req.user.userId);
+      const runs = await TestRunRepository.findAll(allowedAgentIds);
       return res.json({ testRuns: runs });
     } catch (err) {
       console.error('[testRunController] listTestRuns error:', err);
@@ -480,7 +492,8 @@ export const TestRunController = {
 
     try {
       const { id } = req.params;
-      const run = await TestRunRepository.findById(id);
+      const allowedAgentIds = await TestRunController._getUserAgentIds(req.user.userId);
+      const run = await TestRunRepository.findById(id, allowedAgentIds);
 
       if (!run) {
         return res.status(404).json({ error: 'TEST_RUN_NOT_FOUND' });

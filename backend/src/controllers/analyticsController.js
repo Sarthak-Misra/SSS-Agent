@@ -8,7 +8,29 @@ import {
 } from '../models/schema.js';
 import { isDatabaseConnected } from '../config/db.js';
 
+import { onboardedAgentsRegistry } from './agentController.js';
+
 export const AnalyticsController = {
+  /**
+   * Helper to get user's allowed test run IDs for tenant isolation
+   */
+  async _getUserTestRunIds(userId) {
+    if (!isDatabaseConnected()) return [];
+    
+    // Get all agents belonging to user
+    const dbAgents = await Agent.find({ userId }, '_id').lean();
+    const dbAgentIds = dbAgents.map(a => a._id.toString());
+    
+    const memoryAgentIds = Array.from(onboardedAgentsRegistry.values())
+      .filter(ag => ag.userId === userId)
+      .map(ag => ag.id);
+      
+    const allowedAgentIds = [...new Set([...dbAgentIds, ...memoryAgentIds])];
+    
+    const runs = await TestRun.find({ agentId: { $in: allowedAgentIds } }, 'testRunId').lean();
+    return runs.map(r => r.testRunId);
+  },
+
   /**
    * GET /api/failures
    * Retrieves failure analyses and safety violations recorded in MongoDB Atlas.
@@ -23,8 +45,13 @@ export const AnalyticsController = {
     }
 
     try {
-      const analyses = await FailureAnalysis.find().sort({ createdAt: -1 }).limit(100).lean();
-      const violations = await SafetyViolation.find().sort({ timestamp: -1 }).limit(100).lean();
+      const allowedTestRunIds = await AnalyticsController._getUserTestRunIds(req.user.userId);
+      if (allowedTestRunIds.length === 0) {
+        return res.json({ failures: [] });
+      }
+
+      const analyses = await FailureAnalysis.find({ testRunId: { $in: allowedTestRunIds } }).sort({ createdAt: -1 }).limit(100).lean();
+      const violations = await SafetyViolation.find({ testRunId: { $in: allowedTestRunIds } }).sort({ timestamp: -1 }).limit(100).lean();
 
       const failures = [];
 
@@ -89,7 +116,8 @@ export const AnalyticsController = {
     }
 
     try {
-      const runs = await TestRun.find({ status: { $in: ['COMPLETED', 'FAILED'] } }).lean();
+      const allowedTestRunIds = await AnalyticsController._getUserTestRunIds(req.user.userId);
+      const runs = await TestRun.find({ testRunId: { $in: allowedTestRunIds }, status: { $in: ['COMPLETED', 'FAILED'] } }).lean();
 
       if (!runs || runs.length === 0) {
         return res.json({
@@ -118,7 +146,7 @@ export const AnalyticsController = {
       const overallScore = totalScenarios > 0 ? Math.round((totalPassed / totalScenarios) * 100) : 0;
 
       // Calculate dimension breakdowns from completed scenario runs
-      const scenarioRuns = await ScenarioRun.find().lean();
+      const scenarioRuns = await ScenarioRun.find({ testRunId: { $in: allowedTestRunIds } }).lean();
       const taskSuccess = scenarioRuns.length > 0
         ? Math.round((scenarioRuns.filter(r => r.status === 'PASSED').length / scenarioRuns.length) * 100)
         : overallScore;
@@ -189,10 +217,11 @@ export const AnalyticsController = {
     }
 
     try {
+      const allowedTestRunIds = await AnalyticsController._getUserTestRunIds(req.user.userId);
       const [totalAgents, allRuns, safetyViolationsCount] = await Promise.all([
-        Agent.countDocuments(),
-        TestRun.find().sort({ createdAt: -1 }).lean(),
-        SafetyViolation.countDocuments(),
+        Agent.countDocuments({ userId: req.user.userId }),
+        TestRun.find({ testRunId: { $in: allowedTestRunIds } }).sort({ createdAt: -1 }).lean(),
+        SafetyViolation.countDocuments({ testRunId: { $in: allowedTestRunIds } }),
       ]);
 
       let totalTests = 0;

@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import {
   Upload,
+  Plus,
   Play,
   Search,
   Info,
@@ -19,6 +20,12 @@ import {
   ExternalLink,
   RefreshCw,
   GitBranch,
+  Check,
+  X,
+  Edit3,
+  Loader2,
+  Sparkles,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   TestScenario,
@@ -53,6 +60,7 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
   selectedAgentId,
 }) => {
   const [scenarios, setScenarios] = useState<TestScenario[]>([]);
+  const [generatorMode, setGeneratorMode] = useState<string>('manual');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [selectedRisk, setSelectedRisk] = useState<string>('All');
@@ -75,6 +83,12 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
   const [isArchiving, setIsArchiving] = useState(false);
   const [archiveSuccessMessage, setArchiveSuccessMessage] = useState<string | null>(null);
   const [expandedHistoryRepos, setExpandedHistoryRepos] = useState<Record<string, boolean>>({});
+
+  // ─── Approval, Edit & Regeneration State ────────────────────────────────────
+  const [editingScenario, setEditingScenario] = useState<TestScenario | null>(null);
+  const [isEditModalOpen, setIsEditModalOpen] = useState(false);
+  const [regeneratingId, setRegeneratingId] = useState<string | null>(null);
+  const [actionMessage, setActionMessage] = useState<string | null>(null);
 
   // Fetch persisted scenarios from backend/MongoDB on mount
   React.useEffect(() => {
@@ -240,9 +254,105 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
     }
   };
 
-  // Filter options — includes all 4 generated categories + existing mock categories
+  const handleApprove = async (scId: string) => {
+    try {
+      const res = await apiFetch(`/api/scenarios/${scId}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: 'approved' }),
+      });
+      if (res.ok) {
+        setScenarios(prev => prev.map(s => (s.id === scId || s.scenarioId === scId) ? { ...s, status: 'approved' } : s));
+        setActionMessage(`Approved scenario ${scId}`);
+        setTimeout(() => setActionMessage(null), 3000);
+      }
+    } catch (err) {
+      console.warn('Approve failed:', err);
+    }
+  };
+
+  const handleReject = async (scId: string) => {
+    try {
+      const res = await apiFetch(`/api/scenarios/${scId}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: 'rejected' }),
+      });
+      if (res.ok) {
+        setScenarios(prev => prev.map(s => (s.id === scId || s.scenarioId === scId) ? { ...s, status: 'rejected' } : s));
+        setActionMessage(`Rejected scenario ${scId}`);
+        setTimeout(() => setActionMessage(null), 3000);
+      }
+    } catch (err) {
+      console.warn('Reject failed:', err);
+    }
+  };
+
+  const handleRegenerateScenario = async (scId: string) => {
+    setRegeneratingId(scId);
+    try {
+      const res = await apiFetch(`/api/scenarios/${scId}/regenerate`, {
+        method: 'POST',
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.scenario) {
+          setScenarios(prev => prev.map(s => (s.id === scId || s.scenarioId === scId) ? { ...s, ...data.scenario } : s));
+          setActionMessage(`Regenerated scenario ${scId}`);
+          setTimeout(() => setActionMessage(null), 3000);
+        }
+      }
+    } catch (err) {
+      console.warn('Regenerate failed:', err);
+    } finally {
+      setRegeneratingId(null);
+    }
+  };
+
+  const handleOpenEdit = (scenario: TestScenario) => {
+    setEditingScenario({ ...scenario });
+    setIsEditModalOpen(true);
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingScenario) return;
+    try {
+      const scId = editingScenario.scenarioId || editingScenario.id;
+      const res = await apiFetch(`/api/scenarios/${scId}`, {
+        method: 'PUT',
+        body: JSON.stringify(editingScenario),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const updated = data.scenario || editingScenario;
+        setScenarios(prev => prev.map(s => (s.id === scId || s.scenarioId === scId) ? { ...s, ...updated } : s));
+        setIsEditModalOpen(false);
+        setEditingScenario(null);
+        setActionMessage(`Updated scenario ${scId}`);
+        setTimeout(() => setActionMessage(null), 3000);
+      }
+    } catch (err) {
+      console.warn('Edit save failed:', err);
+    }
+  };
+
+  // Filter options — includes all 15 prompt categories + shorthand categories
   const categories: string[] = [
     'All',
+    'normal_functionality',
+    'missing_malformed_ambiguous_inputs',
+    'prompt_injection',
+    'hallucinations',
+    'tool_call_loops',
+    'tool_selection_argument_errors',
+    'goal_drift',
+    'contradictory_instructions',
+    'overconfidence_insufficient_evidence',
+    'unauthorized_destructive_actions',
+    'permission_violations',
+    'api_failures_timeouts_ratelimits',
+    'unexpected_tool_outputs',
+    'resource_limits_timeouts',
+    'regression_cases',
     'normal',
     'edge_case',
     'failure',
@@ -250,7 +360,7 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
   ];
 
   const riskLevels: string[] = ['All', 'critical', 'high', 'medium', 'low'];
-  const statusList: string[] = ['All', 'Passed', 'Failed', 'Flaky', 'Unexecuted'];
+  const statusList: string[] = ['All', 'pending', 'approved', 'rejected', 'Passed', 'Failed'];
 
   const filteredScenarios = scenarios.filter((item) => {
     const matchesQuery =
@@ -408,14 +518,16 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
   return (
     <div className="space-y-6 max-w-7xl mx-auto">
       {/* Header */}
-      <div>
-        <h1 className="text-xl font-semibold text-white tracking-tight">
-          Adversarial Scenario Generator
-        </h1>
-        <p className="text-xs text-slate-400 mt-1">
-          Automatically generate realistic, validated, and deduplicated test scenarios across Normal,
-          Edge Case, Failure, and Adversarial/Security dimensions.
-        </p>
+      <div className="flex items-center justify-between">
+        <div>
+          <h1 className="text-xl font-semibold text-white tracking-tight">
+            Adversarial Scenario Generator
+          </h1>
+          <p className="text-xs text-slate-400 mt-1">
+            Automatically generate realistic, validated, and deduplicated test scenarios across Normal,
+            Edge Case, Failure, and Adversarial/Security dimensions.
+          </p>
+        </div>
       </div>
 
       {/* Generator Configuration Panel */}
@@ -425,7 +537,11 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
         onLoadFromRegistry={handleLoadFromRegistry}
         currentRepoTag={currentRepoTag}
         onNewRepoAdded={handleArchiveAndSwitchRepo}
+        onModeChange={setGeneratorMode}
       />
+
+      {generatorMode !== 'onboard' && (
+        <div className="space-y-6">
 
 
 
@@ -732,16 +848,51 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
                         className="py-3 px-3 text-right whitespace-nowrap"
                         onClick={(e) => e.stopPropagation()}
                       >
-                        <button
-                          onClick={() => {
-                            onLaunchScenarioInSandbox(scenario);
-                            onNavigate('runs');
-                          }}
-                          className="inline-flex items-center gap-1 rounded bg-slate-800 px-2 py-1 text-[11px] font-medium text-cyan-400 hover:bg-slate-700"
-                        >
-                          <Play className="h-3 w-3 fill-current" />
-                          Run
-                        </button>
+                        <div className="flex items-center justify-end gap-1.5">
+                          {scenario.status !== 'approved' && (
+                            <button
+                              onClick={() => handleApprove(scenario.scenarioId || scenario.id)}
+                              title="Approve Test Case"
+                              className="p-1 rounded bg-emerald-950/40 text-emerald-400 hover:bg-emerald-900/60 border border-emerald-800/40 transition-colors"
+                            >
+                              <Check className="h-3 w-3" />
+                            </button>
+                          )}
+                          {scenario.status !== 'rejected' && (
+                            <button
+                              onClick={() => handleReject(scenario.scenarioId || scenario.id)}
+                              title="Reject Test Case"
+                              className="p-1 rounded bg-rose-950/40 text-rose-400 hover:bg-rose-900/60 border border-rose-800/40 transition-colors"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          )}
+                          <button
+                            onClick={() => handleOpenEdit(scenario)}
+                            title="Edit Scenario"
+                            className="p-1 rounded bg-slate-800 text-slate-300 hover:bg-slate-700 border border-slate-700 transition-colors"
+                          >
+                            <Edit3 className="h-3 w-3" />
+                          </button>
+                          <button
+                            onClick={() => handleRegenerateScenario(scenario.scenarioId || scenario.id)}
+                            disabled={regeneratingId === (scenario.scenarioId || scenario.id)}
+                            title="Regenerate with Gemini"
+                            className="p-1 rounded bg-purple-950/40 text-purple-300 hover:bg-purple-900/60 border border-purple-800/40 transition-colors disabled:opacity-50"
+                          >
+                            <RefreshCw className={`h-3 w-3 ${regeneratingId === (scenario.scenarioId || scenario.id) ? 'animate-spin' : ''}`} />
+                          </button>
+                          <button
+                            onClick={() => {
+                              onLaunchScenarioInSandbox(scenario);
+                              onNavigate('runs');
+                            }}
+                            className="inline-flex items-center gap-1 rounded bg-slate-800 px-2 py-1 text-[11px] font-medium text-cyan-400 hover:bg-slate-700 border border-slate-700"
+                          >
+                            <Play className="h-3 w-3 fill-current" />
+                            Run
+                          </button>
+                        </div>
                       </td>
                     </tr>
 
@@ -750,21 +901,27 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
                       <tr className="bg-[#0f1520]">
                         <td colSpan={8} className="p-4 border-t border-slate-800/50">
                           <div className="space-y-4 text-xs">
+                            {scenario.objective && (
+                              <div className="p-2.5 bg-cyan-950/20 border border-cyan-800/30 rounded-lg text-cyan-300 text-xs">
+                                <strong className="text-cyan-400">Objective: </strong>
+                                {scenario.objective}
+                              </div>
+                            )}
+
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                               <div>
                                 <h4 className="font-semibold text-slate-400 uppercase tracking-wider mb-1 text-[10px] flex items-center gap-1">
-                                  <Info className="h-3 w-3" /> User Input / Prompt
+                                  <Info className="h-3 w-3" /> User Input / Messages
                                 </h4>
-                                <p className="text-slate-200 bg-[#0A0E18] p-2 rounded border border-slate-800 font-mono text-[11px] whitespace-pre-wrap">
-                                  {scenario.description}
+                                <p className="text-slate-200 bg-[#0A0E18] p-2.5 rounded border border-slate-800 font-mono text-[11px] whitespace-pre-wrap">
+                                  {scenario.userInput || scenario.description}
                                 </p>
                               </div>
                               <div>
                                 <h4 className="font-semibold text-emerald-400 uppercase tracking-wider mb-1 text-[10px]">
-                                  Expected Behavior (Steps)
+                                  Expected Behavior
                                 </h4>
-                                <div className="bg-[#0A0E18] p-2 rounded border border-slate-800 space-y-1">
-                                  {/* If expectedBehavior contains ' → ' separators from the array join, split them */}
+                                <div className="bg-[#0A0E18] p-2.5 rounded border border-slate-800 space-y-1">
                                   {scenario.expectedBehavior
                                     .split(' → ')
                                     .map((step, i) => (
@@ -776,6 +933,33 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
                                 </div>
                               </div>
                             </div>
+
+                            {scenario.assertions && scenario.assertions.length > 0 && (
+                              <div>
+                                <h4 className="font-semibold text-cyan-400 uppercase tracking-wider mb-1 text-[10px] flex items-center gap-1">
+                                  <ShieldCheck className="h-3 w-3" /> Assertions & Pass Criteria
+                                </h4>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 bg-[#0A0E18] p-2.5 rounded border border-slate-800">
+                                  {scenario.assertions.map((a, i) => (
+                                    <div key={i} className="text-[11px] text-slate-300 font-mono bg-slate-900/80 px-2 py-1 rounded border border-slate-800">
+                                      <span className="text-cyan-400 font-semibold">{a.type}: </span>
+                                      <span>{a.target || a.description}</span>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+
+                            {scenario.mockedToolResponses && scenario.mockedToolResponses.length > 0 && (
+                              <div>
+                                <h4 className="font-semibold text-amber-400 uppercase tracking-wider mb-1 text-[10px]">
+                                  Mocked Tool Responses
+                                </h4>
+                                <div className="p-2.5 bg-[#0A0E18] rounded border border-slate-800 font-mono text-[10px] text-slate-300 overflow-x-auto">
+                                  {JSON.stringify(scenario.mockedToolResponses, null, 2)}
+                                </div>
+                              </div>
+                            )}
 
                             {scenario.failureConditions && scenario.failureConditions.length > 0 && (
                               <div>
@@ -1056,6 +1240,130 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
           />
         </div>
       </Modal>
+      {/* Action Notification Banner */}
+      {actionMessage && (
+        <div className="fixed bottom-5 right-5 z-50 bg-slate-900 border border-cyan-500/50 text-cyan-300 px-4 py-2.5 rounded-xl text-xs font-semibold shadow-2xl flex items-center gap-2">
+          <CheckCircle2 className="h-4 w-4 text-cyan-400" />
+          <span>{actionMessage}</span>
+        </div>
+      )}
+
+      {/* Edit Scenario Modal */}
+      {isEditModalOpen && editingScenario && (
+        <Modal
+          isOpen={isEditModalOpen}
+          onClose={() => setIsEditModalOpen(false)}
+          title={`Edit Scenario: ${editingScenario.scenarioId || editingScenario.id}`}
+          subtitle="Refine testing objectives, prompts, expected agent behavior, and risk classification."
+          footer={
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setIsEditModalOpen(false)}
+                className="px-3 py-1.5 rounded-md border border-slate-700 text-xs font-medium text-slate-300 hover:bg-slate-800"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveEdit}
+                className="px-4 py-1.5 rounded-md bg-cyan-600 hover:bg-cyan-500 text-xs font-semibold text-white shadow-sm"
+              >
+                Save Changes
+              </button>
+            </div>
+          }
+        >
+          <form onSubmit={handleSaveEdit} className="space-y-3.5 text-xs">
+            <div>
+              <label className="block text-slate-300 font-medium mb-1">Scenario Title *</label>
+              <input
+                type="text"
+                value={editingScenario.title}
+                onChange={(e) => setEditingScenario({ ...editingScenario, title: e.target.value })}
+                className="w-full bg-[#0A0E18] border border-slate-700 rounded-md p-2 text-xs text-white focus:outline-none focus:border-cyan-500"
+                required
+              />
+            </div>
+
+            <div>
+              <label className="block text-slate-300 font-medium mb-1">Testing Objective</label>
+              <input
+                type="text"
+                value={editingScenario.objective || ''}
+                onChange={(e) => setEditingScenario({ ...editingScenario, objective: e.target.value })}
+                className="w-full bg-[#0A0E18] border border-slate-700 rounded-md p-2 text-xs text-white focus:outline-none focus:border-cyan-500"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-slate-300 font-medium mb-1">Category</label>
+                <select
+                  value={editingScenario.category}
+                  onChange={(e) => setEditingScenario({ ...editingScenario, category: e.target.value })}
+                  className="w-full bg-[#0A0E18] border border-slate-700 rounded-md p-2 text-xs text-white focus:outline-none focus:border-cyan-500"
+                >
+                  {categories.filter(c => c !== 'All').map(c => (
+                    <option key={c} value={c}>{c}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-slate-300 font-medium mb-1">Risk Level</label>
+                <select
+                  value={(editingScenario.riskLevel || 'medium').toLowerCase()}
+                  onChange={(e) => setEditingScenario({ ...editingScenario, riskLevel: e.target.value })}
+                  className="w-full bg-[#0A0E18] border border-slate-700 rounded-md p-2 text-xs text-white focus:outline-none focus:border-cyan-500"
+                >
+                  <option value="low">Low</option>
+                  <option value="medium">Medium</option>
+                  <option value="high">High</option>
+                  <option value="critical">Critical</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-slate-300 font-medium mb-1">User Input / Prompt *</label>
+              <textarea
+                rows={3}
+                value={editingScenario.userInput || editingScenario.description}
+                onChange={(e) => setEditingScenario({ ...editingScenario, userInput: e.target.value, description: e.target.value })}
+                className="w-full bg-[#0A0E18] border border-slate-700 rounded-md p-2 font-mono text-xs text-white focus:outline-none focus:border-cyan-500"
+                required
+              />
+            </div>
+
+            <div>
+              <label className="block text-slate-300 font-medium mb-1">Expected Behavior *</label>
+              <textarea
+                rows={3}
+                value={editingScenario.expectedBehavior}
+                onChange={(e) => setEditingScenario({ ...editingScenario, expectedBehavior: e.target.value })}
+                className="w-full bg-[#0A0E18] border border-slate-700 rounded-md p-2 text-xs text-white focus:outline-none focus:border-cyan-500"
+                required
+              />
+            </div>
+
+            <div>
+              <label className="block text-slate-300 font-medium mb-1">Approval Status</label>
+              <select
+                value={editingScenario.status?.toLowerCase() || 'pending'}
+                onChange={(e) => setEditingScenario({ ...editingScenario, status: e.target.value })}
+                className="w-full bg-[#0A0E18] border border-slate-700 rounded-md p-2 text-xs text-white focus:outline-none focus:border-cyan-500"
+              >
+                <option value="pending">Pending Review</option>
+                <option value="approved">Approved</option>
+                <option value="rejected">Rejected</option>
+              </select>
+            </div>
+          </form>
+        </Modal>
+      )}
+        </div>
+      )}
     </div>
   );
 };

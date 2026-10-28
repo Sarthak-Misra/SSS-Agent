@@ -121,21 +121,32 @@ export interface AgentAdapterResult {
 
 export interface TestScenario {
   id: string;
+  scenarioId?: string;
   title: string;
+  objective?: string;
   description: string;
+  userInput?: string;
+  input?: { messages: Array<{ role: string; content: string }> };
+  setup?: any;
+  mockedToolResponses?: any[];
   category: FailureCategory | GeneratedScenarioCategory | string;
   riskLevel: RiskLevel | string;
-  attackType: AttackType | string;
+  attackType?: AttackType | string;
   expectedBehavior: string;
+  expectedOutput?: string;
   actualBehavior?: string;
-  status: ScenarioStatus | string;
+  assertions?: Array<{ type: string; target?: string; description?: string }>;
+  status: ScenarioStatus | 'approved' | 'rejected' | 'pending' | string;
   agentId: string;
-  agentVersion: string;
-  createdAt: string;
-  tags: string[];
+  agentVersion?: string;
+  createdAt?: string;
+  tags?: string[];
+  availableTools?: string[];
   failureConditions?: string[];
+  faultInjection?: any;
   repoUrl?: string;
   repoTag?: string;
+  commitHash?: string;
   isArchived?: boolean;
   archivedAt?: string;
 }

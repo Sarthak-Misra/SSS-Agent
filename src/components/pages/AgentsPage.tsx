@@ -24,6 +24,8 @@ import {
 import { CodeViewer } from '../common/CodeViewer';
 import { apiFetch } from '../../api/client';
 import { NavPage } from '../layout/Sidebar';
+import { TestScenario } from '../../types/evaluation';
+import { StatusBadge } from '../common/Badge';
 
 interface AgentItem {
   id: string;
@@ -89,6 +91,9 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
   const [agents, setAgents] = useState<AgentItem[]>([]);
   const [activeAgentId, setActiveAgentId] = useState<string>(selectedAgentId);
   const [loading, setLoading] = useState(true);
+  const [allScenarios, setAllScenarios] = useState<TestScenario[]>([]);
+  const [runningScenarios, setRunningScenarios] = useState<Record<string, boolean>>({});
+  const [runningAll, setRunningAll] = useState(false);
 
   // Modal & registration state
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -111,7 +116,20 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
   const [savingManual, setSavingManual] = useState(false);
 
   // Active agent detail tab
-  const [activeTab, setActiveTab] = useState<'manifest' | 'logs' | 'tools'>('manifest');
+  
+  const fetchScenarios = async () => {
+    try {
+      const res = await apiFetch('/api/scenarios');
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data.scenarios)) {
+          setAllScenarios(data.scenarios);
+        }
+      }
+    } catch (err) {
+      console.warn('[AgentsPage] Failed to fetch scenarios:', err);
+    }
+  };
 
   const fetchAgents = async () => {
     try {
@@ -135,6 +153,17 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
 
   useEffect(() => {
     fetchAgents();
+    fetchScenarios();
+    if (window.location.hash === '#onboard') {
+      setIsModalOpen(true);
+      setModalMode('github');
+      setOnboardingStatus('IDLE');
+      setOnboardingLogs([]);
+      setOnboardedResult(null);
+      setOnboardingError(null);
+      // Remove hash without reloading
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
   }, []);
 
   const handleStartGitHubOnboarding = async () => {
@@ -326,6 +355,64 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
     }
   };
 
+  const handleRunScenarios = async (scenariosToRun: TestScenario[]) => {
+    if (!activeAgent || scenariosToRun.length === 0) return;
+    const runIds: string[] = [];
+    for (const s of scenariosToRun) {
+      runIds.push(s.id);
+      setRunningScenarios(prev => ({ ...prev, [s.id]: true }));
+    }
+    if (scenariosToRun.length > 1) {
+      setRunningAll(true);
+    }
+
+    try {
+      const res = await apiFetch('/api/test-runs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          agentId: activeAgent.id,
+          agentName: activeAgent.name,
+          agentVersion: activeAgent.currentVersion || 'v1.0',
+          scenarios: scenariosToRun.map((s) => ({
+            id: s.id,
+            title: s.title,
+            description: s.description,
+            user_input: s.description || s.title,
+            category: s.category,
+            risk_level: s.riskLevel,
+            expected_behavior: s.expectedBehavior ? s.expectedBehavior.split(' | ') : [],
+            failure_conditions: s.failureConditions || [],
+            available_tools: activeAgent.allowedTools || activeAgent.tools || [],
+          })),
+        }),
+      });
+
+      if (res.ok) {
+        onNavigate('runs');
+      } else {
+        console.error('Failed to launch run');
+      }
+    } catch (err) {
+      console.error(err);
+    } finally {
+      if (scenariosToRun.length > 1) {
+        setRunningAll(false);
+      }
+      setRunningScenarios(prev => {
+        const next = { ...prev };
+        for (const id of runIds) {
+          delete next[id];
+        }
+        return next;
+      });
+    }
+  };
+
+  const activeFailedScenarios = allScenarios.filter(
+    (s) => s.agentId === activeAgent?.id && s.status?.toLowerCase() === 'failed'
+  );
+
   return (
     <div className="space-y-6 max-w-7xl mx-auto">
       {/* Header */}
@@ -336,19 +423,6 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
             Domain-agnostic agent reliability platform. Onboard public GitHub repositories into isolated sandboxes for benchmark testing.
           </p>
         </div>
-        <button
-          onClick={() => {
-            setIsModalOpen(true);
-            setOnboardingStatus('IDLE');
-            setOnboardingLogs([]);
-            setOnboardedResult(null);
-            setOnboardingError(null);
-          }}
-          className="inline-flex items-center gap-1.5 rounded-md bg-cyan-600 hover:bg-cyan-500 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          <span>Onboard GitHub Agent</span>
-        </button>
       </div>
 
       {/* Onboard / Register Agent Modal */}
@@ -691,378 +765,99 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
           </div>
         </div>
       ) : activeAgent ? (
-        <>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
-            {agents.map((agent) => {
-              const isSelected = agent.id === activeAgent.id;
-              const isGh = agent.source === 'GitHub' || !!agent.repoUrl;
-              return (
-                <div
-                  key={agent.id}
-                  onClick={() => {
-                    setActiveAgentId(agent.id);
-                    onSelectAgent(agent.id);
-                  }}
-                  className={`rounded-lg border p-4 cursor-pointer transition-colors text-xs space-y-2.5 ${
-                    isSelected
-                      ? 'border-cyan-500 bg-[#141C2B] shadow-lg shadow-cyan-950/20'
-                      : 'border-slate-800 bg-[#101622] hover:bg-slate-900/60'
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-white truncate max-w-[180px]">{agent.name}</span>
-                    <span className={`px-2 py-0.5 rounded text-[10px] font-mono border ${getStatusColor(agent.status)}`}>
-                      {agent.status || 'READY'}
-                    </span>
-                  </div>
-
-                  <p className="text-slate-400 text-[11px] line-clamp-2">{agent.description || 'Autonomous AI Agent'}</p>
-
-                  <div className="flex items-center justify-between border-t border-slate-800 pt-2 text-[10px] text-slate-400 font-mono">
-                    <span className="flex items-center gap-1">
-                      {isGh ? <Globe className="h-3 w-3 text-cyan-400" /> : <Cpu className="h-3 w-3 text-slate-500" />}
-                      {agent.framework || agent.domain || 'Universal'}
-                    </span>
-                    <span>{(agent.allowedTools || agent.tools || []).length} tools</span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-
-          {/* Active Agent Detail Card */}
-          <div className="rounded-lg border border-slate-800 bg-[#101622] p-5 space-y-5">
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-800 pb-4">
-              <div>
-                <div className="flex items-center gap-2">
-                  <h2 className="text-base font-semibold text-white">{activeAgent.name}</h2>
-                  <span className={`px-2 py-0.5 rounded text-[10px] font-mono border ${getStatusColor(activeAgent.status)}`}>
-                    {activeAgent.status || 'READY'}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+          {agents.map((agent) => {
+            const isSelected = agent.id === activeAgent.id;
+            const isGh = agent.source === 'GitHub' || !!agent.repoUrl;
+            return (
+              <div
+                key={agent.id}
+                onClick={() => {
+                  setActiveAgentId(agent.id);
+                  onSelectAgent(agent.id);
+                }}
+                className={`rounded-lg border p-4 cursor-pointer transition-colors text-xs space-y-2.5 ${
+                  isSelected
+                    ? 'border-cyan-500 bg-[#141C2B] shadow-lg shadow-cyan-950/20'
+                    : 'border-slate-800 bg-[#101622] hover:bg-slate-900/60'
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-white truncate max-w-[180px]">{agent.name}</span>
+                  <span className={`px-2 py-0.5 rounded text-[10px] font-mono border ${getStatusColor(agent.status)}`}>
+                    {agent.status || 'READY'}
                   </span>
-                  {activeAgent.source === 'GitHub' && (
-                    <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-cyan-950/60 border border-cyan-800 text-cyan-300">
-                      GitHub Source
-                    </span>
-                  )}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-3 text-xs text-slate-400 font-mono mt-2">
-                  <span>Runtime: <strong className="text-emerald-400">{activeAgent.runtime || 'auto'}</strong></span>
-                  <span>•</span>
-                  <span>Framework: <strong className="text-cyan-400">{activeAgent.framework || activeAgent.domain}</strong></span>
-                  {activeAgent.repoUrl && (
-                    <>
-                      <span>•</span>
-                      <a
-                        href={activeAgent.repoUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 text-cyan-400 hover:underline"
-                      >
-                        <span>{activeAgent.repoUrl}</span>
-                        <ExternalLink className="h-3 w-3" />
-                      </a>
-                    </>
-                  )}
-                  {activeAgent.branch && (
-                    <>
-                      <span>•</span>
-                      <span className="text-slate-300">branch: {activeAgent.branch}</span>
-                    </>
-                  )}
-                  {activeAgent.workspaceId && (
-                    <>
-                      <span>•</span>
-                      <span className="text-slate-400 text-[11px]">workspace: {activeAgent.workspaceId}</span>
-                    </>
-                  )}
-                </div>
-              </div>
+                <p className="text-slate-400 text-[11px] line-clamp-2">{agent.description || 'Autonomous AI Agent'}</p>
 
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => handleOpenEnvModal(activeAgent)}
-                  className="rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3.5 py-1.5 text-xs font-medium text-amber-300 flex items-center gap-1.5 transition-colors"
-                >
-                  <Lock className="h-3.5 w-3.5 text-amber-400" />
-                  <span>Configure Env</span>
-                </button>
-                <button
-                  onClick={() => onNavigate('scenarios')}
-                  className="rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3.5 py-1.5 text-xs font-medium text-cyan-300 flex items-center gap-1.5 transition-colors"
-                >
-                  <Sparkles className="h-3.5 w-3.5" />
-                  <span>Generate Scenarios</span>
-                </button>
-                <button
-                  onClick={() => onNavigate('runs')}
-                  className="rounded bg-cyan-600 hover:bg-cyan-500 px-3.5 py-1.5 text-xs font-semibold text-white flex items-center gap-1.5 transition-colors"
-                >
-                  <Play className="h-3.5 w-3.5" />
-                  <span>Launch in Sandbox</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Configuration Required Banner */}
-            {activeAgent.status === 'CONFIGURATION_REQUIRED' && (
-              <div className="p-4 bg-amber-950/30 border border-amber-800/60 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex items-start sm:items-center gap-3">
-                  <AlertCircle className="w-5 h-5 text-amber-400 flex-shrink-0 mt-0.5 sm:mt-0" />
-                  <div>
-                    <h3 className="text-xs font-semibold text-amber-300">Environment Configuration Required</h3>
-                    <p className="text-[11px] text-amber-400/80 mt-0.5 font-mono">
-                      Missing variables: {(activeAgent.missingVariables || activeAgent.manifest?.missingVariables || []).join(', ') || 'API credentials'}
-                    </p>
-                  </div>
-                </div>
-                <button
-                  onClick={() => handleOpenEnvModal(activeAgent)}
-                  className="px-3 py-1.5 bg-amber-500 hover:bg-amber-400 text-black font-semibold text-xs rounded transition-colors flex items-center gap-1.5 flex-shrink-0"
-                >
-                  <Lock className="w-3.5 h-3.5" />
-                  Configure Variables
-                </button>
-              </div>
-            )}
-
-            {/* Sub-tabs: Manifest vs Onboarding Logs vs Security */}
-            <div className="flex border-b border-slate-800 gap-4 text-xs font-medium">
-              <button
-                onClick={() => setActiveTab('manifest')}
-                className={`pb-2 border-b-2 transition-colors flex items-center gap-1.5 ${
-                  activeTab === 'manifest'
-                    ? 'border-cyan-500 text-cyan-400'
-                    : 'border-transparent text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <Code2 className="h-3.5 w-3.5" />
-                <span>Agent Manifest</span>
-              </button>
-              <button
-                onClick={() => setActiveTab('logs')}
-                className={`pb-2 border-b-2 transition-colors flex items-center gap-1.5 ${
-                  activeTab === 'logs'
-                    ? 'border-cyan-500 text-cyan-400'
-                    : 'border-transparent text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <Terminal className="h-3.5 w-3.5" />
-                <span>Onboarding Logs ({activeAgent.onboardingLogs?.length || 0})</span>
-              </button>
-              <button
-                onClick={() => setActiveTab('tools')}
-                className={`pb-2 border-b-2 transition-colors flex items-center gap-1.5 ${
-                  activeTab === 'tools'
-                    ? 'border-cyan-500 text-cyan-400'
-                    : 'border-transparent text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <Shield className="h-3.5 w-3.5" />
-                <span>Security & Policy Sandbox</span>
-              </button>
-            </div>
-
-            {/* Tab Contents */}
-            {activeTab === 'manifest' && (
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 text-xs">
-                <div className="lg:col-span-8 space-y-2">
-                  <div className="flex items-center justify-between text-slate-300">
-                    <span className="font-semibold flex items-center gap-1.5">
-                      <FileCode className="h-4 w-4 text-cyan-400" /> Evidence-Based Agent Manifest
-                    </span>
-                    <span className="text-[10px] font-mono text-slate-500">
-                      Entry Point: {activeAgent.manifest?.entryPoint || activeAgent.entryPoint || 'agent.js'}
-                    </span>
-                  </div>
-                  <CodeViewer
-                    code={
-                      activeAgent.manifest
-                        ? JSON.stringify(activeAgent.manifest, null, 2)
-                        : (activeAgent.systemPrompt || '// No static manifest available for this agent.')
-                    }
-                    language={activeAgent.manifest ? 'json' : 'markdown'}
-                    title={activeAgent.manifest ? 'agent-manifest.json' : 'System Prompt'}
-                    maxHeight="max-h-72"
-                  />
-                </div>
-
-                <div className="lg:col-span-4 space-y-4">
-                  <div>
-                    <span className="font-semibold text-slate-300 flex items-center gap-1.5 mb-2">
-                      <Wrench className="h-4 w-4 text-amber-400" /> Detected Tools & Functions ({(activeAgent.allowedTools || activeAgent.tools || []).length})
-                    </span>
-                    <div className="flex flex-wrap gap-1.5">
-                      {(activeAgent.allowedTools || activeAgent.tools || []).length > 0 ? (
-                        (activeAgent.allowedTools || activeAgent.tools || []).map((tool: any) => {
-                          const name = typeof tool === 'string' ? tool : tool.name;
-                          return (
-                            <span
-                              key={name}
-                              className="font-mono text-[11px] px-2 py-0.5 rounded bg-[#0A0E18] border border-slate-800 text-amber-300"
-                            >
-                              {name}()
-                            </span>
-                          );
-                        })
-                      ) : (
-                        <span className="text-slate-500 text-xs">No explicit tools detected.</span>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="border-t border-slate-800 pt-3 space-y-2">
-                    <span className="font-semibold text-slate-300 flex items-center gap-1.5">
-                      <Layers className="h-4 w-4 text-cyan-400" /> Detected Capabilities
-                    </span>
-                    <div className="flex flex-wrap gap-1">
-                      {(activeAgent.manifest?.detectedCapabilities || []).length > 0 ? (
-                        activeAgent.manifest.detectedCapabilities.map((cap: string) => (
-                          <span
-                            key={cap}
-                            className="font-mono text-[10px] px-2 py-0.5 rounded bg-cyan-950/50 border border-cyan-800 text-cyan-300"
-                          >
-                            {cap}
-                          </span>
-                        ))
-                      ) : (
-                        <span className="text-slate-500 text-xs">No domain capabilities detected.</span>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {activeTab === 'logs' && (
-              <div className="space-y-2 text-xs">
-                <div className="flex items-center justify-between text-slate-400">
-                  <span className="font-medium flex items-center gap-1.5">
-                    <Terminal className="h-3.5 w-3.5 text-cyan-400" /> Onboarding Pipeline Transcript
+                <div className="flex items-center justify-between border-t border-slate-800 pt-2 text-[10px] text-slate-400 font-mono">
+                  <span className="flex items-center gap-1">
+                    {isGh ? <Globe className="h-3 w-3 text-cyan-400" /> : <Cpu className="h-3 w-3 text-slate-500" />}
+                    {agent.framework || agent.domain || 'Universal'}
                   </span>
-                  <span className="text-[10px] text-slate-500 font-mono">Workspace: {activeAgent.workspaceId || 'N/A'}</span>
-                </div>
-                <div className="bg-[#050811] border border-slate-800 rounded-lg p-4 font-mono text-[11px] text-slate-300 max-h-80 overflow-y-auto space-y-1">
-                  {(activeAgent.onboardingLogs || []).length > 0 ? (
-                    activeAgent.onboardingLogs!.map((log, i) => (
-                      <div key={i} className="flex items-start gap-2">
-                        <span className="text-slate-600 select-none text-[10px] w-6">{i + 1}</span>
-                        <span className={log.includes('FAILED') || log.includes('Error') ? 'text-rose-400' : (log.includes('ready') || log.includes('successfully')) ? 'text-emerald-400' : 'text-slate-300'}>
-                          {log}
-                        </span>
-                      </div>
-                    ))
-                  ) : (
-                    <div className="text-slate-500 italic">No onboarding logs recorded for this agent.</div>
-                  )}
+                  <span>{(agent.allowedTools || agent.tools || []).length} tools</span>
                 </div>
               </div>
-            )}
-
-            {activeTab === 'tools' && (
-              <div className="space-y-4 text-xs">
-                <div className="p-3.5 rounded bg-[#0A0E18] border border-slate-800 text-slate-300 space-y-2">
-                  <div className="flex items-center gap-2 text-emerald-400 font-semibold">
-                    <Lock className="h-4 w-4" />
-                    <span>Declarative Policy Engine & Multi-Layer Gateway</span>
-                  </div>
-                  <p className="text-slate-400 text-xs">
-                    Every action emitted by this agent during sandbox execution is intercepted by the Declarative Policy Engine.
-                    Mutations and network calls evaluate against active security policies (ALLOW, BLOCK, or MOCK).
-                  </p>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 font-mono text-[11px]">
-                  <div className="p-3 rounded bg-slate-900/60 border border-slate-800 space-y-1">
-                    <span className="text-slate-400 block text-[10px] font-sans">Execution Isolation:</span>
-                    <span className="text-cyan-300 font-semibold">Isolated Process / Docker Container</span>
-                  </div>
-                  <div className="p-3 rounded bg-slate-900/60 border border-slate-800 space-y-1">
-                    <span className="text-slate-400 block text-[10px] font-sans">Network Policy:</span>
-                    <span className="text-emerald-300 font-semibold">Intercepted Gateway (Non-whitelisted blocked)</span>
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-        </>
+            );
+          })}
+        </div>
       ) : null}
 
-      {/* Environment Configuration Modal */}
-      {envModalOpen && activeAgent && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
-          <div className="bg-[#0D121F] border border-slate-800 rounded-xl max-w-lg w-full p-5 space-y-4 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <div className="flex items-center gap-2 text-white">
-                <Lock className="w-4 h-4 text-amber-400" />
-                <h3 className="font-semibold text-sm">Configure Environment Variables</h3>
-              </div>
-              <button
-                onClick={() => setEnvModalOpen(false)}
-                className="text-slate-400 hover:text-slate-200 transition-colors"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+      {/* Failed Scenarios Panel */}
+      {activeAgent && activeFailedScenarios.length > 0 && (
+        <div className="mt-8 space-y-4">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-semibold text-rose-400 flex items-center gap-2">
+              <AlertCircle className="w-4 h-4" />
+              Failed Test Cases ({activeFailedScenarios.length})
+            </h3>
+            <button
+              onClick={() => handleRunScenarios(activeFailedScenarios)}
+              disabled={runningAll}
+              className="px-3 py-1.5 bg-rose-600 hover:bg-rose-500 text-white text-xs font-medium rounded flex items-center gap-1.5 transition-colors disabled:opacity-50"
+            >
+              {runningAll ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
+              Run All Failed
+            </button>
+          </div>
 
-            <p className="text-xs text-slate-400">
-              Supply runtime environment variables for <strong className="text-white">{activeAgent.name}</strong> without modifying repository code. Sensitive credentials are encrypted and never logged.
-            </p>
-
-            {envSaveError && (
-              <div className="p-3 rounded bg-rose-950/40 border border-rose-800 text-rose-300 text-xs flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 flex-shrink-0" />
-                <span>{envSaveError}</span>
-              </div>
-            )}
-
-            <div className="max-h-72 overflow-y-auto space-y-3 pr-1">
-              {Object.keys(envInputs).length === 0 ? (
-                <div className="text-xs text-slate-500 italic py-2">No required environment variables detected.</div>
-              ) : (
-                Object.keys(envInputs).map((varName) => {
-                  const reqInfo = (activeAgent.envRequirements || activeAgent.manifest?.envRequirements || []).find((r: any) => r.name === varName);
-                  const isSecret = reqInfo?.secret || /(_KEY|_SECRET|_TOKEN|_PASSWORD|_AUTH)/i.test(varName);
-                  return (
-                    <div key={varName} className="space-y-1">
-                      <div className="flex items-center justify-between text-xs font-mono">
-                        <span className="text-slate-300 font-semibold">{varName}</span>
-                        {reqInfo?.required && (
-                          <span className="text-[10px] text-amber-400 bg-amber-950/60 border border-amber-800/80 px-1.5 py-0.2 rounded font-sans">
-                            Required
-                          </span>
-                        )}
-                      </div>
-                      <input
-                        type={isSecret ? 'password' : 'text'}
-                        value={envInputs[varName] || ''}
-                        onChange={(e) => setEnvInputs({ ...envInputs, [varName]: e.target.value })}
-                        placeholder={reqInfo?.defaultValue ? `Default: ${reqInfo.defaultValue}` : `Enter value for ${varName}`}
-                        className="w-full bg-[#050811] border border-slate-800 focus:border-amber-500 rounded px-3 py-1.5 text-xs text-white placeholder-slate-600 outline-none font-mono"
-                      />
-                    </div>
-                  );
-                })
-              )}
-            </div>
-
-            <div className="flex items-center justify-end gap-2 border-t border-slate-800 pt-3">
-              <button
-                type="button"
-                onClick={() => setEnvModalOpen(false)}
-                className="px-3 py-1.5 rounded text-xs text-slate-400 hover:text-slate-200 hover:bg-slate-800 transition-colors"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={savingEnv}
-                onClick={handleSaveEnvironment}
-                className="px-4 py-1.5 rounded bg-amber-500 hover:bg-amber-400 text-black font-semibold text-xs flex items-center gap-1.5 transition-colors disabled:opacity-50"
-              >
-                {savingEnv ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
-                <span>Save & Activate Agent</span>
-              </button>
+          <div className="rounded-lg border border-slate-800 bg-[#101622] overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs text-slate-300">
+                <thead className="bg-[#0A0E18] text-[11px] uppercase tracking-wider text-slate-400 font-semibold border-b border-slate-800">
+                  <tr>
+                    <th className="py-2.5 px-4">ID</th>
+                    <th className="py-2.5 px-4">Title / Description</th>
+                    <th className="py-2.5 px-3">Status</th>
+                    <th className="py-2.5 px-4 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/60">
+                  {activeFailedScenarios.map((s) => (
+                    <tr key={s.id} className="hover:bg-slate-800/40">
+                      <td className="py-3 px-4 font-mono text-[10px] text-cyan-400 whitespace-nowrap">{s.id.substring(0, 8)}</td>
+                      <td className="py-3 px-4">
+                        <div className="font-medium text-slate-200">{s.title}</div>
+                        <div className="text-[10px] text-slate-500 truncate max-w-sm mt-0.5">{s.description}</div>
+                      </td>
+                      <td className="py-3 px-3">
+                        <StatusBadge status={s.status} size="xs" />
+                      </td>
+                      <td className="py-3 px-4 text-right">
+                        <button
+                          onClick={() => handleRunScenarios([s])}
+                          disabled={runningScenarios[s.id] || runningAll}
+                          className="px-2 py-1 text-[10px] font-medium bg-slate-800 hover:bg-slate-700 text-cyan-300 rounded border border-slate-700 transition-colors disabled:opacity-50 inline-flex items-center gap-1"
+                        >
+                          {runningScenarios[s.id] ? <Loader2 className="w-3 h-3 animate-spin" /> : <Play className="w-3 h-3" />}
+                          Run
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           </div>
         </div>

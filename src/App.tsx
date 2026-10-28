@@ -3,6 +3,7 @@ import { Sidebar, NavPage } from './components/layout/Sidebar';
 import { Topbar } from './components/layout/Topbar';
 import { CommandPalette } from './components/common/CommandPalette';
 import { OverviewPage } from './components/pages/OverviewPage';
+import { GitHubReposPage } from './components/pages/GitHubReposPage';
 import { TestScenariosPage } from './components/pages/TestScenariosPage';
 import { TestRunPage } from './components/pages/TestRunPage';
 import { AgentsPage } from './components/pages/AgentsPage';
@@ -104,6 +105,15 @@ export function App() {
             <OverviewPage
               onNavigate={setCurrentPage}
               onSelectRun={handleSelectRun}
+            />
+          )}
+
+          {currentPage === 'repositories' && (
+            <GitHubReposPage
+              onNavigate={setCurrentPage}
+              onSelectProject={(projId) => {
+                setSelectedAgentId(projId);
+              }}
             />
           )}
 

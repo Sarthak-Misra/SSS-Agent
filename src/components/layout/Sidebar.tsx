@@ -10,10 +10,12 @@ import {
   FileText,
   Settings,
   ShieldCheck,
+  GitFork,
 } from 'lucide-react';
 
 export type NavPage =
   | 'overview'
+  | 'repositories'
   | 'scenarios'
   | 'runs'
   | 'agents'
@@ -42,6 +44,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     badgeType?: 'danger' | 'warning' | 'neutral';
   }> = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+    { id: 'repositories', label: 'GitHub Repos', icon: GitFork },
     { id: 'scenarios', label: 'Test Scenarios', icon: ShieldAlert },
     { id: 'runs', label: 'Test Runs', icon: PlayCircle },
     { id: 'agents', label: 'Agents', icon: Bot },

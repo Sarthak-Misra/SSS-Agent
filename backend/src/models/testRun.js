@@ -156,32 +156,39 @@ export const TestRunRepository = {
   /**
    * Finds a TestRun by its ID from MongoDB Atlas.
    */
-  async findById(id) {
+  async findById(id, userAgentIds = null) {
     if (!isDatabaseConnected()) {
       const err = new Error('DATABASE_UNAVAILABLE: MongoDB Atlas is disconnected.');
       err.code = 'DATABASE_UNAVAILABLE';
       throw err;
     }
 
-    const doc = await MongoTestRun.findOne({
-      $or: [{ testRunId: id }, { _id: id.match(/^[0-9a-fA-F]{24}$/) ? id : null }],
-    }).lean();
+    const query = {
+      $or: [{ testRunId: id }, { _id: id.match(/^[0-9a-fA-F]{24}$/) ? id : null }]
+    };
+    
+    if (userAgentIds) {
+      query.agentId = { $in: userAgentIds };
+    }
+
+    const doc = await MongoTestRun.findOne(query).lean();
 
     if (!doc) return null;
     return new TestRun({ ...doc, id: doc.testRunId });
   },
 
   /**
-   * Retrieves all TestRun documents from MongoDB Atlas sorted newest first.
+   * Retrieves all TestRun documents from MongoDB Atlas sorted newest first, optionally scoped by user agents.
    */
-  async findAll() {
+  async findAll(userAgentIds = null) {
     if (!isDatabaseConnected()) {
       const err = new Error('DATABASE_UNAVAILABLE: MongoDB Atlas is disconnected.');
       err.code = 'DATABASE_UNAVAILABLE';
       throw err;
     }
 
-    const docs = await MongoTestRun.find().sort({ createdAt: -1 }).lean();
+    const query = userAgentIds ? { agentId: { $in: userAgentIds } } : {};
+    const docs = await MongoTestRun.find(query).sort({ createdAt: -1 }).lean();
     return docs.map(doc => new TestRun({ ...doc, id: doc.testRunId }));
   },
 
