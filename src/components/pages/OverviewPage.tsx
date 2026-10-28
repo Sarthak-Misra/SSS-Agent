@@ -5,7 +5,6 @@ import {
   Clock,
   Sparkles,
   GitFork,
-  Cpu,
   ShieldCheck,
   ArrowRight,
   Flame,
@@ -39,7 +38,7 @@ interface ConnectedRepo {
   branch: string;
   commitHash: string;
   language: string;
-  analysisStatus: 'IDLE' | 'ANALYZING' | 'ANALYZED' | 'FAILED';
+  analysisStatus: string;
   crux?: any;
 }
 
@@ -130,7 +129,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate, onSelect
         <div>
           <h1 className="text-xl font-bold text-white tracking-tight">Project Dashboard</h1>
           <p className="text-xs text-slate-400 mt-1">
-            Real-time status of connected repositories, crux analysis, generated test cases, and approval workflows.
+            Real-time status of connected repositories, test scenarios, generated test cases, and approval workflows.
           </p>
         </div>
 
@@ -194,9 +193,9 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate, onSelect
           <div>
             <h2 className="text-sm font-semibold text-white flex items-center gap-2">
               <GitFork className="h-4 w-4 text-slate-400" />
-              <span>Connected Repositories & Latest Analysis</span>
+              <span>Connected Repositories</span>
             </h2>
-            <p className="text-xs text-slate-400">Imported projects and their architectural crux status</p>
+            <p className="text-xs text-slate-400">Imported agent projects and connected repository status</p>
           </div>
           <button
             onClick={() => onNavigate('repositories')}
@@ -219,13 +218,13 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate, onSelect
                   <div className="flex items-center gap-2">
                     <span className="font-semibold text-xs text-white">{repo.fullName}</span>
                     <span className={`px-2 py-0.5 rounded text-[10px] font-medium border ${
-                      repo.analysisStatus === 'ANALYZED'
+                      repo.analysisStatus === 'ANALYZED' || repo.analysisStatus === 'READY'
                         ? 'bg-emerald-950/60 text-emerald-400 border-emerald-800/40'
                         : repo.analysisStatus === 'ANALYZING'
                         ? 'bg-cyan-950/60 text-cyan-400 border-cyan-800/40'
                         : 'bg-slate-800 text-slate-400 border-slate-700'
                     }`}>
-                      {repo.analysisStatus === 'ANALYZED' ? 'Crux Analyzed' : repo.analysisStatus}
+                      {repo.analysisStatus === 'ANALYZED' || repo.analysisStatus === 'READY' ? 'Connected' : repo.analysisStatus}
                     </span>
                   </div>
                   <div className="text-[11px] text-slate-400 flex items-center gap-3">
@@ -239,11 +238,11 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate, onSelect
 
                 <div className="flex items-center gap-2">
                   <button
-                    onClick={() => onNavigate('analysis')}
+                    onClick={() => onNavigate('repositories')}
                     className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-300 transition-colors border border-slate-700 flex items-center gap-1.5"
                   >
-                    <Cpu className="h-3.5 w-3.5 text-cyan-400" />
-                    <span>View Crux</span>
+                    <GitFork className="h-3.5 w-3.5 text-cyan-400" />
+                    <span>Manage</span>
                   </button>
                   <button
                     onClick={() => onNavigate('scenarios')}

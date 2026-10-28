@@ -88,7 +88,7 @@ export class GitHubService {
   static getOAuthUrl(state = '') {
     const clientId = process.env.GITHUB_CLIENT_ID;
     if (!clientId) return null;
-    const redirectUri = process.env.GITHUB_REDIRECT_URI || `${process.env.FRONTEND_URL || 'http://localhost:5173'}/github/callback`;
+    const redirectUri = process.env.GITHUB_REDIRECT_URI || `${process.env.FRONTEND_URL || 'http://localhost:5173'}/`;
     const scope = 'repo,read:user';
     return `https://github.com/login/oauth/authorize?client_id=${clientId}&redirect_uri=${encodeURIComponent(redirectUri)}&scope=${scope}&state=${state}`;
   }

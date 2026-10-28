@@ -29,12 +29,17 @@ export function App() {
   const [scenarioOverride, setScenarioOverride] = useState<TestScenario | null>(null);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState<boolean>(false);
 
-  // Handle browser URL based routing for /login
+  // Handle browser URL based routing for /login and OAuth callbacks
   React.useEffect(() => {
+    const searchParams = new URLSearchParams(window.location.search);
+    if (searchParams.get('code')) {
+      setCurrentPage('repositories');
+    }
+
     if (!isAuthenticated && window.location.pathname !== '/login') {
       window.history.replaceState(null, '', '/login');
-    } else if (isAuthenticated && window.location.pathname === '/login') {
-      window.history.replaceState(null, '', '/');
+    } else if (isAuthenticated && window.location.pathname !== '/') {
+      window.history.replaceState(null, '', '/' + window.location.search);
     }
   }, [isAuthenticated]);
 
