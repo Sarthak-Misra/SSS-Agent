@@ -241,6 +241,16 @@ const SandboxRunSchema = new Schema({
   error: { type: String },
 });
 
+// 14. EvaluationScorecard Model
+const EvaluationScorecardSchema = new Schema({
+  testRunId: { type: String, required: true, index: true },
+  agentId: { type: String, index: true },
+  agentName: { type: String },
+  agentVersion: { type: String },
+  evaluationData: { type: Schema.Types.Mixed },
+  createdAt: { type: Date, default: Date.now },
+});
+
 // Create Mongoose models with reuse safeguard
 export const Organization = mongoose.models.Organization || mongoose.model('Organization', OrganizationSchema);
 export const User = mongoose.models.User || mongoose.model('User', UserSchema);
@@ -255,6 +265,7 @@ export const SafetyViolation = mongoose.models.SafetyViolation || mongoose.model
 export const FailureAnalysis = mongoose.models.FailureAnalysis || mongoose.model('FailureAnalysis', FailureAnalysisSchema);
 export const ReliabilityScore = mongoose.models.ReliabilityScore || mongoose.model('ReliabilityScore', ReliabilityScoreSchema);
 export const SandboxRun = mongoose.models.SandboxRun || mongoose.model('SandboxRun', SandboxRunSchema);
+export const EvaluationScorecard = mongoose.models.EvaluationScorecard || mongoose.model('EvaluationScorecard', EvaluationScorecardSchema);
 
 export default {
   Organization,
@@ -270,4 +281,6 @@ export default {
   FailureAnalysis,
   ReliabilityScore,
   SandboxRun,
+  EvaluationScorecard,
 };
+
