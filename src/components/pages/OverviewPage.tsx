@@ -7,12 +7,10 @@ import {
   GitFork,
   ShieldCheck,
   ArrowRight,
-  Flame,
-  Activity,
-  Play,
 } from 'lucide-react';
 import { MetricCard } from '../common/MetricCard';
 import { StatusBadge } from '../common/Badge';
+import { EmptyState } from '../common/EmptyState';
 import { apiFetch } from '../../api/client';
 import { NavPage } from '../layout/Sidebar';
 
@@ -39,11 +37,12 @@ interface ConnectedRepo {
   commitHash: string;
   language: string;
   analysisStatus: string;
+  updatedAt?: string;
   crux?: any;
 }
 
-export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate, onSelectRun }) => {
-  const [stats, setStats] = useState<DashboardStats>({
+export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate, onSelectRun: _onSelectRun }) => {
+  const [_stats, setStats] = useState<DashboardStats>({
     totalAgents: 0,
     totalTestRuns: 0,
     totalTests: 0,
@@ -67,7 +66,6 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate, onSelect
     let mounted = true;
     async function loadDashboard() {
       try {
-        // Fetch runs dashboard stats
         const resRuns = await apiFetch('/api/dashboard');
         if (resRuns.ok) {
           const data = await resRuns.json();
@@ -76,7 +74,6 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate, onSelect
           }
         }
 
-        // Fetch scenarios stats
         const resScenarios = await apiFetch('/api/scenarios');
         if (resScenarios.ok) {
           const scData = await resScenarios.json();
@@ -94,21 +91,23 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate, onSelect
           }
         }
 
-        // Fetch connected agents / repositories
         const resAgents = await apiFetch('/api/agents');
         if (resAgents.ok) {
           const agData = await resAgents.json();
           if (mounted && Array.isArray(agData.agents)) {
-            setConnectedRepos(agData.agents.map((ag: any) => ({
-              id: ag.id,
-              name: ag.name,
-              fullName: ag.fullName || ag.name,
-              branch: ag.branch || 'main',
-              commitHash: ag.commitHash || '',
-              language: ag.language || 'Universal',
-              analysisStatus: ag.analysisStatus || (ag.crux ? 'ANALYZED' : 'IDLE'),
-              crux: ag.crux || null,
-            })));
+            setConnectedRepos(
+              agData.agents.map((ag: any) => ({
+                id: ag.id,
+                name: ag.name,
+                fullName: ag.fullName || ag.name,
+                branch: ag.branch || 'main',
+                commitHash: ag.commitHash || '',
+                language: ag.language || ag.runtime || 'Universal',
+                analysisStatus: ag.analysisStatus || (ag.status === 'READY' ? 'Ready' : ag.status || 'Ready'),
+                updatedAt: ag.updatedAt || 'Recently',
+                crux: ag.crux || null,
+              }))
+            );
           }
         }
       } catch (err) {
@@ -119,31 +118,33 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate, onSelect
     }
 
     loadDashboard();
-    return () => { mounted = false; };
+    return () => {
+      mounted = false;
+    };
   }, []);
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto">
+    <div className="space-y-7">
       {/* Page Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-800 pb-5">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-1">
         <div>
-          <h1 className="text-xl font-bold text-white tracking-tight">Project Dashboard</h1>
-          <p className="text-xs text-slate-400 mt-1">
-            Real-time status of connected repositories, test scenarios, generated test cases, and approval workflows.
+          <h1 className="text-2xl font-bold tracking-tight text-[#F5F7FF]">Project Dashboard</h1>
+          <p className="text-xs text-[#94A3B8] mt-1">
+            Monitor agent reliability, evaluations, failures, and regression trends.
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2.5">
           <button
             onClick={() => onNavigate('repositories')}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium border border-slate-700 transition-colors"
+            className="btn-secondary inline-flex items-center gap-1.5"
           >
-            <GitFork className="h-3.5 w-3.5 text-cyan-400" />
-            <span>Connect Repositories</span>
+            <GitFork className="h-3.5 w-3.5 text-[#00D4FF]" />
+            <span>Connect Repository</span>
           </button>
           <button
             onClick={() => onNavigate('scenarios')}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold shadow-md transition-all"
+            className="btn-ai-primary inline-flex items-center gap-1.5"
           >
             <Sparkles className="h-3.5 w-3.5" />
             <span>Generate Scenarios</span>
@@ -151,14 +152,14 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate, onSelect
         </div>
       </div>
 
-      {/* Primary KPI Metrics: Test Generation & Approval Workflow */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+      {/* KPI Section */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
         <MetricCard
           title="Total Scenarios"
           value={scenarioStats.total.toLocaleString()}
           subtext="Generated test cases"
           icon={Sparkles}
-          iconColor="text-cyan-400"
+          iconColor="text-[#8B5CF6]"
           onClick={() => onNavigate('scenarios')}
         />
         <MetricCard
@@ -166,15 +167,15 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate, onSelect
           value={scenarioStats.approved.toLocaleString()}
           subtext="Ready for execution"
           icon={CheckCircle2}
-          iconColor="text-emerald-400"
+          iconColor="text-[#34D399]"
           onClick={() => onNavigate('scenarios')}
         />
         <MetricCard
           title="Pending Review"
           value={scenarioStats.pending.toLocaleString()}
-          subtext="Awaiting review"
+          subtext="Awaiting verification"
           icon={Clock}
-          iconColor="text-amber-400"
+          iconColor="text-[#FBBF24]"
           onClick={() => onNavigate('scenarios')}
         />
         <MetricCard
@@ -182,98 +183,109 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate, onSelect
           value={scenarioStats.rejected.toLocaleString()}
           subtext="Excluded test cases"
           icon={XCircle}
-          iconColor="text-rose-400"
+          iconColor="text-[#FB4D6A]"
           onClick={() => onNavigate('scenarios')}
         />
       </div>
 
       {/* Connected Repositories Section */}
-      <div className="rounded-xl border border-slate-800 bg-[#101622] overflow-hidden">
-        <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-800 bg-[#0E1420]">
-          <div>
-            <h2 className="text-sm font-semibold text-white flex items-center gap-2">
-              <GitFork className="h-4 w-4 text-slate-400" />
-              <span>Connected Repositories</span>
-            </h2>
-            <p className="text-xs text-slate-400">Imported agent projects and connected repository status</p>
-          </div>
-          <button
-            onClick={() => onNavigate('repositories')}
-            className="text-xs text-cyan-400 hover:text-cyan-300 font-medium flex items-center gap-1"
-          >
-            Manage Repos &rarr;
-          </button>
+      <div className="space-y-3">
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm font-semibold text-[#F5F7FF] flex items-center gap-2">
+            <span>Connected Repositories</span>
+            <span className="text-xs font-normal text-[#64748B]">({connectedRepos.length})</span>
+          </h2>
+          {connectedRepos.length > 0 && (
+            <button
+              onClick={() => onNavigate('repositories')}
+              className="text-xs text-[#00D4FF] hover:text-[#38BDF8] font-medium flex items-center gap-1 transition-colors"
+            >
+              <span>Manage Repositories</span>
+              <ArrowRight className="h-3 w-3" />
+            </button>
+          )}
         </div>
 
-        {connectedRepos.length === 0 ? (
-          <div className="p-8 text-center text-slate-500 text-xs space-y-2">
-            <GitFork className="h-6 w-6 mx-auto text-slate-600" />
-            <p>No repositories connected yet. Click "Connect Repositories" to import your first AI agent.</p>
-          </div>
+        {connectedRepos.length === 0 && !loading ? (
+          <EmptyState
+            icon={GitFork}
+            title="No repositories connected"
+            description="Connect an AI agent repository to begin generating evaluation scenarios."
+            action={{
+              label: 'Connect Repository',
+              icon: GitFork,
+              onClick: () => onNavigate('repositories'),
+            }}
+          />
         ) : (
-          <div className="divide-y divide-slate-800/60">
-            {connectedRepos.map((repo) => (
-              <div key={repo.id} className="p-4 flex items-center justify-between hover:bg-slate-900/40 transition-colors">
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2">
-                    <span className="font-semibold text-xs text-white">{repo.fullName}</span>
-                    <span className={`px-2 py-0.5 rounded text-[10px] font-medium border ${
-                      repo.analysisStatus === 'ANALYZED' || repo.analysisStatus === 'READY'
-                        ? 'bg-emerald-950/60 text-emerald-400 border-emerald-800/40'
-                        : repo.analysisStatus === 'ANALYZING'
-                        ? 'bg-cyan-950/60 text-cyan-400 border-cyan-800/40'
-                        : 'bg-slate-800 text-slate-400 border-slate-700'
-                    }`}>
-                      {repo.analysisStatus === 'ANALYZED' || repo.analysisStatus === 'READY' ? 'Connected' : repo.analysisStatus}
-                    </span>
-                  </div>
-                  <div className="text-[11px] text-slate-400 flex items-center gap-3">
-                    <span>Branch: <strong className="text-slate-300">{repo.branch}</strong></span>
-                    {repo.commitHash && (
-                      <span className="font-mono text-slate-500">Commit: {repo.commitHash.substring(0, 7)}</span>
-                    )}
-                    <span>{repo.language}</span>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={() => onNavigate('repositories')}
-                    className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-300 transition-colors border border-slate-700 flex items-center gap-1.5"
-                  >
-                    <GitFork className="h-3.5 w-3.5 text-cyan-400" />
-                    <span>Manage</span>
-                  </button>
-                  <button
-                    onClick={() => onNavigate('scenarios')}
-                    className="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-xs font-semibold text-white transition-colors flex items-center gap-1.5 shadow-sm"
-                  >
-                    <Sparkles className="h-3.5 w-3.5" />
-                    <span>Generate Tests</span>
-                  </button>
-                </div>
-              </div>
-            ))}
+          <div className="rounded-xl border border-[#202B40] bg-[#0C111C] overflow-hidden shadow-sm">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-[#111827] text-[11px] font-semibold text-[#94A3B8] uppercase tracking-wider border-b border-[#202B40]">
+                  <tr>
+                    <th className="py-2.5 px-4">Repository</th>
+                    <th className="py-2.5 px-4">Branch</th>
+                    <th className="py-2.5 px-4">Agent Runtime</th>
+                    <th className="py-2.5 px-4">Status</th>
+                    <th className="py-2.5 px-4">Last Synced</th>
+                    <th className="py-2.5 px-4 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#202B40]/60 text-slate-300">
+                  {connectedRepos.map((repo) => (
+                    <tr key={repo.id} className="hover:bg-[#111827]/60 transition-colors">
+                      <td className="py-3 px-4">
+                        <div className="flex items-center gap-2">
+                          <GitFork className="h-4 w-4 text-[#64748B] flex-shrink-0" />
+                          <span className="font-semibold text-white truncate max-w-[200px]">{repo.fullName}</span>
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 font-mono text-[11px] text-[#94A3B8]">{repo.branch}</td>
+                      <td className="py-3 px-4 text-[11px] text-[#94A3B8]">{repo.language}</td>
+                      <td className="py-3 px-4">
+                        <StatusBadge status={repo.analysisStatus} size="xs" />
+                      </td>
+                      <td className="py-3 px-4 text-[11px] text-[#64748B]">{repo.updatedAt || 'Recently'}</td>
+                      <td className="py-3 px-4 text-right">
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            onClick={() => onNavigate('scenarios')}
+                            className="px-2.5 py-1 rounded-md bg-[rgba(139,92,246,0.10)] hover:bg-[rgba(139,92,246,0.20)] text-[#8B5CF6] text-[11px] font-medium border border-[rgba(139,92,246,0.25)] transition-colors inline-flex items-center gap-1"
+                          >
+                            <Sparkles className="h-3 w-3" />
+                            <span>Generate Tests</span>
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
       </div>
 
-      {/* Downstream Engine Contract Banner for Friends */}
-      <div className="rounded-xl border border-slate-800 bg-[#0E1420] p-4 flex items-center justify-between">
-        <div className="space-y-0.5">
-          <div className="text-xs font-semibold text-white flex items-center gap-2">
-            <ShieldCheck className="h-4 w-4 text-emerald-400" />
-            <span>Downstream Evaluation Engine Interface</span>
+      {/* Downstream Evaluation Engine */}
+      <div className="rounded-xl border border-[#202B40] bg-[#0C111C] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm">
+        <div className="flex items-center gap-3">
+          <div className="h-8 w-8 rounded-lg bg-[rgba(52,211,153,0.10)] border border-[rgba(52,211,153,0.20)] flex items-center justify-center text-[#34D399] flex-shrink-0">
+            <ShieldCheck className="h-4 w-4" />
           </div>
-          <p className="text-[11px] text-slate-400">
-            {scenarioStats.approved} approved test cases are ready for sandboxed execution via <code className="text-cyan-400 font-mono">GET /api/contract/approved-testcases</code>.
-          </p>
+          <div>
+            <div className="text-xs font-semibold text-[#F5F7FF]">Downstream Evaluation Engine</div>
+            <p className="text-[11px] text-[#94A3B8]">
+              Approved test cases are ready for sandboxed execution. ({scenarioStats.approved} approved)
+            </p>
+          </div>
         </div>
+
         <button
           onClick={() => onNavigate('scenarios')}
-          className="text-xs text-emerald-400 hover:text-emerald-300 font-medium flex items-center gap-1"
+          className="text-xs font-semibold text-[#34D399] hover:text-[#6EE7B7] inline-flex items-center gap-1 transition-colors self-start sm:self-auto"
         >
-          Review Test Cases &rarr;
+          <span>Review Test Cases</span>
+          <ArrowRight className="h-3 w-3" />
         </button>
       </div>
     </div>

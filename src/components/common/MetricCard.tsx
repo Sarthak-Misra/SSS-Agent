@@ -10,7 +10,7 @@ interface MetricCardProps {
   deltaLabel?: string;
   icon?: LucideIcon;
   iconColor?: string;
-  trend?: number[];
+  accentGradient?: boolean;
   badgeText?: string;
   className?: string;
   onClick?: () => void;
@@ -24,7 +24,8 @@ export const MetricCard: React.FC<MetricCardProps> = ({
   deltaType = 'neutral',
   deltaLabel,
   icon: Icon,
-  iconColor = 'text-cyan-400',
+  iconColor = 'text-[#00D4FF]',
+  accentGradient = true,
   badgeText,
   className = '',
   onClick,
@@ -32,55 +33,59 @@ export const MetricCard: React.FC<MetricCardProps> = ({
   const getDeltaStyles = () => {
     switch (deltaType) {
       case 'positive':
-        return 'text-emerald-400 bg-emerald-950/60 border-emerald-500/20';
+        return 'text-[#34D399] bg-[rgba(52,211,153,0.10)] border-[rgba(52,211,153,0.20)]';
       case 'negative':
-        return 'text-rose-400 bg-rose-950/60 border-rose-500/20';
+        return 'text-[#FB4D6A] bg-[rgba(251,77,106,0.10)] border-[rgba(251,77,106,0.20)]';
       default:
-        return 'text-slate-400 bg-slate-900 border-slate-800';
+        return 'text-[#94A3B8] bg-[#111827] border-[#202B40]';
     }
   };
 
   return (
     <div
       onClick={onClick}
-      className={`relative overflow-hidden rounded-xl border border-slate-800/80 bg-[#0B0F17]/90 p-5 shadow-sm transition-all duration-200 hover:border-slate-700/80 hover:bg-[#0E1420] ${
+      className={`group relative overflow-hidden rounded-xl border border-[#202B40] bg-[#0C111C] p-5 shadow-sm transition-all duration-150 hover:bg-[#111827] hover:border-[#202B40] ${
         onClick ? 'cursor-pointer' : ''
       } ${className}`}
     >
-      {/* Background radial glow */}
-      <div className="absolute -right-8 -top-8 h-28 w-28 rounded-full bg-slate-800/20 blur-2xl pointer-events-none" />
-
       <div className="flex items-center justify-between">
-        <span className="text-xs font-medium uppercase tracking-wider text-slate-400">{title}</span>
+        <span className="text-[11px] font-semibold uppercase tracking-wider text-[#94A3B8]">{title}</span>
         <div className="flex items-center gap-2">
           {badgeText && (
-            <span className="rounded bg-slate-800/80 px-1.5 py-0.5 text-[10px] font-medium text-slate-300 border border-slate-700/50">
+            <span className="rounded bg-[#111827] px-1.5 py-0.5 text-[10px] font-medium text-[#94A3B8] border border-[#202B40]">
               {badgeText}
             </span>
           )}
           {Icon && (
-            <div className={`flex h-8 w-8 items-center justify-center rounded-lg bg-slate-900 border border-slate-800 ${iconColor}`}>
-              <Icon className="h-4 w-4" />
+            <div className={`flex h-7 w-7 items-center justify-center rounded-lg bg-[#111827] border border-[#202B40] ${iconColor}`}>
+              <Icon className="h-3.5 w-3.5" />
             </div>
           )}
         </div>
       </div>
 
-      <div className="mt-3 flex items-baseline gap-2.5">
-        <span className="text-3xl font-semibold tracking-tight text-white">{value}</span>
+      <div className="mt-2.5 flex items-baseline gap-2">
+        <span className="text-2xl font-bold tracking-tight text-[#F5F7FF] font-mono">{value}</span>
         {delta && (
-          <span className={`inline-flex items-center rounded px-1.5 py-0.5 text-xs font-medium border ${getDeltaStyles()}`}>
+          <span className={`inline-flex items-center rounded px-1.5 py-0.2 text-[10px] font-mono font-medium border ${getDeltaStyles()}`}>
             {delta}
           </span>
         )}
       </div>
 
       {(subtext || deltaLabel) && (
-        <div className="mt-2 flex items-center justify-between text-xs text-slate-400">
-          <span>{subtext}</span>
-          {deltaLabel && <span className="text-[11px] text-slate-500">{deltaLabel}</span>}
+        <div className="mt-1 flex items-center gap-1.5 text-[11px] text-[#94A3B8]">
+          {subtext && <span>{subtext}</span>}
+          {deltaLabel && <span className="text-[#64748B]">· {deltaLabel}</span>}
         </div>
+      )}
+
+      {/* Subtle Bottom Accent Gradient (cyan -> violet) with low opacity */}
+      {accentGradient && (
+        <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-gradient-to-r from-[#00D4FF]/25 via-[#6366F1]/20 to-[#8B5CF6]/25 opacity-70 group-hover:opacity-100 transition-opacity" />
       )}
     </div>
   );
 };
+
+export default MetricCard;

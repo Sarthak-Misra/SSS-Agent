@@ -8,29 +8,31 @@ export default {
   theme: {
     extend: {
       colors: {
-        dark: {
-          950: '#06090e',
-          900: '#0B0F17',
-          850: '#0F1623',
-          800: '#151E2E',
-          750: '#1C273B',
-          700: '#26344D',
-          600: '#384A68',
+        app: {
+          bg: '#070A12',
+          surface: '#0C111C',
+          elevated: '#111827',
+          hover: '#172033',
+          active: '#151D30',
+          border: '#202B40',
         },
-        border: {
-          subtle: '#1E293B',
-          muted: '#2A374D',
-          highlight: '#3B4D6B',
+        text: {
+          primary: '#F5F7FF',
+          secondary: '#94A3B8',
+          muted: '#64748B',
+          disabled: '#475569',
         },
-        agent: {
-          emerald: '#10B981',
-          rose: '#F43F5E',
-          amber: '#F59E0B',
-          cyan: '#06B6D4',
+        brand: {
+          cyan: '#00D4FF',
+          violet: '#8B5CF6',
           indigo: '#6366F1',
-          purple: '#A855F7',
-          blue: '#3B82F6',
-        }
+        },
+        status: {
+          healthy: '#34D399',
+          warning: '#FBBF24',
+          critical: '#FB4D6A',
+          info: '#38BDF8',
+        },
       },
       fontFamily: {
         sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'Roboto', 'sans-serif'],
@@ -50,4 +52,3 @@ export default {
   },
   plugins: [],
 }
-

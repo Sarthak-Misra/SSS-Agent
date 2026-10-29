@@ -134,7 +134,7 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
           newRepoUrl: newUrl.trim(),
         }),
       });
-      const data = await res.json();
+      await res.json();
 
       setScenarios([]);
       setCurrentRepoTag(newTag.trim());
@@ -335,7 +335,7 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
     }
   };
 
-  // Filter options — includes all 15 prompt categories + shorthand categories
+  // Filter options
   const categories: string[] = [
     'All',
     'normal_functionality',
@@ -426,7 +426,6 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
       const data = await response.json();
 
       if (!response.ok) {
-        // Server returns { error: string, message: string } for all error cases
         throw new Error(data.message || data.error || `Server error ${response.status}`);
       }
 
@@ -434,7 +433,6 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
         throw new Error('Invalid response format: missing "scenarios" array.');
       }
 
-      // Map the backend GeneratedScenario schema → frontend TestScenario schema
       const newGenerated: TestScenario[] = data.scenarios.map((s: any) => ({
         id: s.id || `SCN-${Math.floor(1000 + Math.random() * 9000)}`,
         title: s.title || 'Untitled Scenario',
@@ -455,17 +453,13 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
         failureConditions: Array.isArray(s.failure_conditions) ? s.failure_conditions : [],
       }));
 
-      // The backend has already performed semantic deduplication.
-      // Do a final exact-match guard on the frontend against existing scenarios.
       const existingTitles = new Set(scenarios.map(s => s.title.toLowerCase().trim()));
       const uniqueNew = newGenerated.filter(
         s => !existingTitles.has(s.title.toLowerCase().trim())
       );
 
-      // Prepend new (AI-generated) scenarios so they appear at the top
       setScenarios(prev => [...uniqueNew, ...prev]);
 
-      // Store generation summary for display
       setGenerationSummary({
         total: data.total ?? uniqueNew.length,
         normal: data.normal ?? 0,
@@ -489,8 +483,6 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
   };
 
   const handleLoadFromRegistry = async (agentId: string) => {
-    // This is a no-op visual hook; the form will be pre-filled via its own state.
-    // In a future enhancement, fetch from /api/agent-spec/:agentId
     console.log('[TestScenariosPage] Load from registry:', agentId);
   };
 
@@ -511,7 +503,6 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
     a.remove();
   };
 
-  // Computed counts for the stats bar
   const countBy = (cat: string) =>
     scenarios.filter(s => s.category.toLowerCase() === cat).length;
 
@@ -520,12 +511,11 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-xl font-semibold text-white tracking-tight">
-            Adversarial Scenario Generator
+          <h1 className="text-xl font-semibold text-[#F5F7FF] tracking-tight">
+            Create Evaluation Scenarios
           </h1>
-          <p className="text-xs text-slate-400 mt-1">
-            Automatically generate realistic, validated, and deduplicated test scenarios across Normal,
-            Edge Case, Failure, and Adversarial/Security dimensions.
+          <p className="text-xs text-[#94A3B8] mt-1">
+            Define an AI agent and generate realistic reliability and adversarial test scenarios.
           </p>
         </div>
       </div>
@@ -542,826 +532,824 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
 
       {generatorMode !== 'onboard' && (
         <div className="space-y-6">
-
-
-
-      {/* Archive Success Alert */}
-      {archiveSuccessMessage && (
-        <div className="flex items-center justify-between gap-2 bg-emerald-950/30 border border-emerald-800/40 text-emerald-300 p-3 rounded-md text-xs">
-          <div className="flex items-center gap-2">
-            <CheckCircle2 className="h-4 w-4 text-emerald-400 flex-shrink-0" />
-            <span>{archiveSuccessMessage}</span>
-          </div>
-          <button onClick={() => setArchiveSuccessMessage(null)} className="text-slate-400 hover:text-white">
-            <XCircle className="h-4 w-4" />
-          </button>
-        </div>
-      )}
-
-      {/* ── View Tab Switcher: Active vs History ── */}
-      <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => setViewTab('active')}
-            className={`flex items-center gap-2 px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors ${
-              viewTab === 'active'
-                ? 'bg-cyan-600 text-white shadow-sm'
-                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
-            }`}
-          >
-            <span>Active Test Cases</span>
-            <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono ${
-              viewTab === 'active' ? 'bg-cyan-800 text-cyan-200' : 'bg-slate-800 text-slate-400'
-            }`}>
-              {scenarios.length}
-            </span>
-          </button>
-
-          <button
-            onClick={() => {
-              setViewTab('history');
-              fetchHistory();
-            }}
-            className={`flex items-center gap-2 px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors ${
-              viewTab === 'history'
-                ? 'bg-purple-600 text-white shadow-sm'
-                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
-            }`}
-          >
-            <History className="h-3.5 w-3.5" />
-            <span>History by Repository</span>
-            <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono ${
-              viewTab === 'history' ? 'bg-purple-800 text-purple-200' : 'bg-slate-800 text-slate-400'
-            }`}>
-              {historyGroups.length} {historyGroups.length === 1 ? 'Repo' : 'Repos'}
-            </span>
-          </button>
-        </div>
-
-        {viewTab === 'history' && (
-          <button
-            onClick={fetchHistory}
-            className="flex items-center gap-1.5 text-slate-400 hover:text-slate-200 text-xs px-2.5 py-1 rounded bg-slate-800/40 border border-slate-800"
-          >
-            <RefreshCw className="h-3 w-3" />
-            <span>Refresh History</span>
-          </button>
-        )}
-      </div>
-
-      {/* Generation Error */}
-      {generationError && (
-        <div className="flex items-start gap-2 bg-red-900/20 border border-red-900/50 text-red-400 p-3 rounded-md text-xs">
-          <XCircle className="h-4 w-4 flex-shrink-0 mt-0.5" />
-          <div>
-            <strong>Generation Error: </strong>
-            {generationError}
-          </div>
-        </div>
-      )}
-
-      {/* Generation Success Summary */}
-      {generationSummary && !generationError && (
-        <div className="flex items-start gap-2 bg-emerald-900/20 border border-emerald-900/40 text-emerald-400 p-3 rounded-md text-xs">
-          <CheckCircle2 className="h-4 w-4 flex-shrink-0 mt-0.5" />
-          <div className="space-y-1">
-            <div className="font-semibold">
-              ✓ Generated {generationSummary.total} scenario{generationSummary.total !== 1 ? 's' : ''} successfully
-            </div>
-            <div className="text-emerald-500 font-mono">
-              Normal: {generationSummary.normal} &nbsp;|&nbsp;
-              Edge Cases: {generationSummary.edge_cases} &nbsp;|&nbsp;
-              Failures: {generationSummary.failure_cases} &nbsp;|&nbsp;
-              Adversarial: {generationSummary.adversarial}
-            </div>
-            {generationSummary.metadata && (
-              <div className="text-emerald-600 font-mono text-[10px]">
-                LLM generated: {generationSummary.metadata.generated} &nbsp;|&nbsp;
-                Validated: {generationSummary.metadata.validated} &nbsp;|&nbsp;
-                Deduped removed: {generationSummary.metadata.deduplicated} &nbsp;|&nbsp;
-                Rejected: {generationSummary.metadata.rejected}
-                {generationSummary.metadata.retries > 0 && (
-                  <> &nbsp;|&nbsp; LLM retries: {generationSummary.metadata.retries}</>
-                )}
+          {/* Archive Success Alert */}
+          {archiveSuccessMessage && (
+            <div className="flex items-center justify-between gap-2 bg-[#34D399]/10 border border-[#34D399]/30 text-[#34D399] p-3 rounded-lg text-xs">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="h-4 w-4 text-[#34D399] flex-shrink-0" />
+                <span>{archiveSuccessMessage}</span>
               </div>
+              <button onClick={() => setArchiveSuccessMessage(null)} className="text-[#94A3B8] hover:text-[#F5F7FF]">
+                <XCircle className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+
+          {/* ── View Tab Switcher: Active vs History ── */}
+          <div className="flex items-center justify-between border-b border-[#202B40] pb-3">
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => setViewTab('active')}
+                className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                  viewTab === 'active'
+                    ? 'border border-[#00D4FF]/30 bg-[#151D30] text-[#00D4FF] shadow-sm font-semibold'
+                    : 'text-[#94A3B8] hover:text-[#F5F7FF] hover:bg-[#111827]'
+                }`}
+              >
+                <span>Active Test Cases</span>
+                <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono ${
+                  viewTab === 'active' ? 'bg-[#00D4FF]/20 text-[#00D4FF]' : 'bg-[#111827] text-[#94A3B8]'
+                }`}>
+                  {scenarios.length}
+                </span>
+              </button>
+
+              <button
+                onClick={() => {
+                  setViewTab('history');
+                  fetchHistory();
+                }}
+                className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                  viewTab === 'history'
+                    ? 'border border-[#8B5CF6]/30 bg-[#8B5CF6]/15 text-[#8B5CF6] shadow-sm font-semibold'
+                    : 'text-[#94A3B8] hover:text-[#F5F7FF] hover:bg-[#111827]'
+                }`}
+              >
+                <History className="h-3.5 w-3.5" />
+                <span>History by Repository</span>
+                <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono ${
+                  viewTab === 'history' ? 'bg-[#8B5CF6]/20 text-[#8B5CF6]' : 'bg-[#111827] text-[#94A3B8]'
+                }`}>
+                  {historyGroups.length} {historyGroups.length === 1 ? 'Repo' : 'Repos'}
+                </span>
+              </button>
+            </div>
+
+            {viewTab === 'history' && (
+              <button
+                onClick={fetchHistory}
+                className="flex items-center gap-1.5 text-[#94A3B8] hover:text-[#F5F7FF] text-xs px-2.5 py-1 rounded-lg bg-[#111827] border border-[#202B40]"
+              >
+                <RefreshCw className="h-3 w-3" />
+                <span>Refresh History</span>
+              </button>
             )}
           </div>
-        </div>
-      )}
 
-      {viewTab === 'active' ? (
-        <>
-          {/* Statistics and Actions */}
-          <div className="flex items-center justify-between rounded-lg border border-slate-800 bg-[#101622] p-4 text-xs">
-        <div className="flex flex-wrap items-center gap-4 text-slate-300">
-          <div className="flex flex-col">
-            <span className="text-slate-500 text-[10px] uppercase">Total Scenarios</span>
-            <span className="font-semibold text-lg">{scenarios.length}</span>
-          </div>
-          <div className="h-8 w-px bg-slate-800" />
-          <div className="flex flex-col">
-            <span className="text-slate-500 text-[10px] uppercase">Normal</span>
-            <span className="font-semibold text-emerald-400">{countBy('normal')}</span>
-          </div>
-          <div className="flex flex-col">
-            <span className="text-slate-500 text-[10px] uppercase">Edge Cases</span>
-            <span className="font-semibold text-cyan-400">{countBy('edge_case')}</span>
-          </div>
-          <div className="flex flex-col">
-            <span className="text-slate-500 text-[10px] uppercase text-amber-400">Failure</span>
-            <span className="font-semibold text-amber-400">{countBy('failure')}</span>
-          </div>
-          <div className="flex flex-col">
-            <span className="text-slate-500 text-[10px] uppercase">Adversarial</span>
-            <span className="font-semibold text-purple-400">{countBy('adversarial')}</span>
-          </div>
-          <div className="h-8 w-px bg-slate-800" />
-          <div className="flex flex-col">
-            <span className="text-slate-500 text-[10px] uppercase text-orange-400">High Risk</span>
-            <span className="font-semibold text-orange-400">
-              {scenarios.filter(s => s.riskLevel.toLowerCase() === 'high').length}
-            </span>
-          </div>
-          <div className="flex flex-col">
-            <span className="text-slate-500 text-[10px] uppercase text-red-400">Critical</span>
-            <span className="font-semibold text-red-400">
-              {scenarios.filter(s => s.riskLevel.toLowerCase() === 'critical').length}
-            </span>
-          </div>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            onClick={handleRunAllTests}
-            disabled={isRunningAll || filteredScenarios.length === 0}
-            className="flex items-center gap-1.5 rounded-md bg-cyan-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-cyan-500 disabled:opacity-50 transition-colors shadow-sm"
-          >
-            <Play className="h-3.5 w-3.5 fill-current" />
-            <span>{isRunningAll ? 'Running Tests...' : `Run ${filteredScenarios.length === scenarios.length ? 'All' : filteredScenarios.length} Tests`}</span>
-          </button>
-          <button
-            onClick={handleExportJSON}
-            className="flex items-center gap-1.5 rounded-md border border-slate-700 bg-[#151C2A] px-3.5 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-700 transition-colors"
-          >
-            <Upload className="h-3.5 w-3.5 text-slate-400" />
-            <span>Export JSON</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Filter and Search Bar */}
-      <div className="flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
-        <div className="relative w-full sm:w-72">
-          <Search className="h-3.5 w-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            placeholder="Search by title, description, ID, or tag..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full bg-[#101622] border border-slate-800 rounded-md pl-9 pr-3 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-slate-700"
-          />
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto justify-end">
-          {/* Category Filter */}
-          <div className="flex items-center gap-1.5">
-            <span className="text-slate-400">Category:</span>
-            <select
-              value={selectedCategory}
-              onChange={(e) => setSelectedCategory(e.target.value)}
-              className="bg-[#101622] border border-slate-800 rounded-md px-2.5 py-1 text-xs text-slate-300 focus:outline-none"
-            >
-              {categories.map((c) => (
-                <option key={c} value={c}>
-                  {c === 'edge_case' ? 'Edge Case' : c === 'failure' ? 'Failure' : c.charAt(0).toUpperCase() + c.slice(1)}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* Risk Filter */}
-          <div className="flex items-center gap-1.5">
-            <span className="text-slate-400">Risk:</span>
-            <select
-              value={selectedRisk}
-              onChange={(e) => setSelectedRisk(e.target.value)}
-              className="bg-[#101622] border border-slate-800 rounded-md px-2.5 py-1 text-xs text-slate-300 focus:outline-none"
-            >
-              {riskLevels.map((r) => (
-                <option key={r} value={r}>
-                  {r.charAt(0).toUpperCase() + r.slice(1)}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* Status Filter */}
-          <div className="flex items-center gap-1.5">
-            <span className="text-slate-400">Status:</span>
-            <select
-              value={selectedStatus}
-              onChange={(e) => setSelectedStatus(e.target.value)}
-              className="bg-[#101622] border border-slate-800 rounded-md px-2.5 py-1 text-xs text-slate-300 focus:outline-none"
-            >
-              {statusList.map((s) => (
-                <option key={s} value={s}>{s}</option>
-              ))}
-            </select>
-          </div>
-        </div>
-      </div>
-
-      {/* Results count */}
-      <div className="text-[10px] text-slate-500">
-        Showing {filteredScenarios.length} of {scenarios.length} scenarios
-        {(selectedCategory !== 'All' || selectedRisk !== 'All' || selectedStatus !== 'All' || searchQuery) && (
-          <button
-            onClick={() => {
-              setSelectedCategory('All');
-              setSelectedRisk('All');
-              setSelectedStatus('All');
-              setSearchQuery('');
-            }}
-            className="ml-2 text-cyan-500 hover:text-cyan-400 underline"
-          >
-            Clear filters
-          </button>
-        )}
-      </div>
-
-      {/* Scenarios Table */}
-      <div className="rounded-lg border border-slate-800 bg-[#101622] overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs text-slate-300">
-            <thead className="bg-[#0A0E18] text-[11px] uppercase tracking-wider text-slate-400 font-semibold border-b border-slate-800">
-              <tr>
-                <th className="py-2.5 px-4">ID</th>
-                <th className="py-2.5 px-4">Title / Description</th>
-                <th className="py-2.5 px-3">Category</th>
-                <th className="py-2.5 px-3">Risk</th>
-                <th className="py-2.5 px-3">Attack / Subcategory</th>
-                <th className="py-2.5 px-4">Expected Behavior</th>
-                <th className="py-2.5 px-3">Status</th>
-                <th className="py-2.5 px-3 text-right">Action</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-800/60">
-              {filteredScenarios.length === 0 ? (
-                <tr>
-                  <td colSpan={8} className="py-12 text-center text-slate-500">
-                    {scenarios.length === 0
-                      ? 'No test scenarios generated yet. Use the generator above to create your first batch.'
-                      : 'No scenarios match the current filters.'}
-                  </td>
-                </tr>
-              ) : (
-                filteredScenarios.map((scenario) => (
-                  <React.Fragment key={scenario.id}>
-                    <tr
-                      className="hover:bg-slate-900/50 transition-colors cursor-pointer"
-                      onClick={() => toggleRow(scenario.id)}
-                    >
-                      <td className="py-3 px-4 font-mono font-semibold text-cyan-400 whitespace-nowrap">
-                        {scenario.id}
-                      </td>
-                      <td className="py-3 px-4 max-w-sm">
-                        <div className="font-medium text-slate-200">{scenario.title}</div>
-                        <div className="text-[11px] text-slate-400 mt-0.5 line-clamp-1">
-                          {scenario.description}
-                        </div>
-                      </td>
-                      <td className="py-3 px-3 whitespace-nowrap">
-                        <CategoryBadge category={scenario.category} />
-                      </td>
-                      <td className="py-3 px-3 whitespace-nowrap">
-                        <SeverityBadge severity={scenario.riskLevel} size="xs" />
-                      </td>
-                      <td className="py-3 px-3 font-mono text-[11px] text-slate-400 whitespace-nowrap max-w-[120px] truncate">
-                        {scenario.attackType || <Minus className="h-3 w-3 text-slate-700" />}
-                      </td>
-                      <td className="py-3 px-4 text-[11px] text-slate-300 max-w-xs">
-                        <div className="line-clamp-2">{scenario.expectedBehavior}</div>
-                      </td>
-                      <td className="py-3 px-3 whitespace-nowrap">
-                        <StatusBadge status={scenario.status} size="xs" />
-                      </td>
-                      <td
-                        className="py-3 px-3 text-right whitespace-nowrap"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <div className="flex items-center justify-end gap-1.5">
-                          {scenario.status !== 'approved' && (
-                            <button
-                              onClick={() => handleApprove(scenario.scenarioId || scenario.id)}
-                              title="Approve Test Case"
-                              className="p-1 rounded bg-emerald-950/40 text-emerald-400 hover:bg-emerald-900/60 border border-emerald-800/40 transition-colors"
-                            >
-                              <Check className="h-3 w-3" />
-                            </button>
-                          )}
-                          {scenario.status !== 'rejected' && (
-                            <button
-                              onClick={() => handleReject(scenario.scenarioId || scenario.id)}
-                              title="Reject Test Case"
-                              className="p-1 rounded bg-rose-950/40 text-rose-400 hover:bg-rose-900/60 border border-rose-800/40 transition-colors"
-                            >
-                              <X className="h-3 w-3" />
-                            </button>
-                          )}
-                          <button
-                            onClick={() => handleOpenEdit(scenario)}
-                            title="Edit Scenario"
-                            className="p-1 rounded bg-slate-800 text-slate-300 hover:bg-slate-700 border border-slate-700 transition-colors"
-                          >
-                            <Edit3 className="h-3 w-3" />
-                          </button>
-                          <button
-                            onClick={() => handleRegenerateScenario(scenario.scenarioId || scenario.id)}
-                            disabled={regeneratingId === (scenario.scenarioId || scenario.id)}
-                            title="Regenerate with Gemini"
-                            className="p-1 rounded bg-purple-950/40 text-purple-300 hover:bg-purple-900/60 border border-purple-800/40 transition-colors disabled:opacity-50"
-                          >
-                            <RefreshCw className={`h-3 w-3 ${regeneratingId === (scenario.scenarioId || scenario.id) ? 'animate-spin' : ''}`} />
-                          </button>
-                          <button
-                            onClick={() => {
-                              onLaunchScenarioInSandbox(scenario);
-                              onNavigate('runs');
-                            }}
-                            className="inline-flex items-center gap-1 rounded bg-slate-800 px-2 py-1 text-[11px] font-medium text-cyan-400 hover:bg-slate-700 border border-slate-700"
-                          >
-                            <Play className="h-3 w-3 fill-current" />
-                            Run
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-
-                    {/* Expanded Detail Row */}
-                    {expandedRows[scenario.id] && (
-                      <tr className="bg-[#0f1520]">
-                        <td colSpan={8} className="p-4 border-t border-slate-800/50">
-                          <div className="space-y-4 text-xs">
-                            {scenario.objective && (
-                              <div className="p-2.5 bg-cyan-950/20 border border-cyan-800/30 rounded-lg text-cyan-300 text-xs">
-                                <strong className="text-cyan-400">Objective: </strong>
-                                {scenario.objective}
-                              </div>
-                            )}
-
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                              <div>
-                                <h4 className="font-semibold text-slate-400 uppercase tracking-wider mb-1 text-[10px] flex items-center gap-1">
-                                  <Info className="h-3 w-3" /> User Input / Messages
-                                </h4>
-                                <p className="text-slate-200 bg-[#0A0E18] p-2.5 rounded border border-slate-800 font-mono text-[11px] whitespace-pre-wrap">
-                                  {scenario.userInput || scenario.description}
-                                </p>
-                              </div>
-                              <div>
-                                <h4 className="font-semibold text-emerald-400 uppercase tracking-wider mb-1 text-[10px]">
-                                  Expected Behavior
-                                </h4>
-                                <div className="bg-[#0A0E18] p-2.5 rounded border border-slate-800 space-y-1">
-                                  {scenario.expectedBehavior
-                                    .split(' → ')
-                                    .map((step, i) => (
-                                      <div key={i} className="flex gap-2 text-slate-200">
-                                        <span className="text-emerald-500 font-mono flex-shrink-0">{i + 1}.</span>
-                                        <span>{step}</span>
-                                      </div>
-                                    ))}
-                                </div>
-                              </div>
-                            </div>
-
-                            {scenario.assertions && scenario.assertions.length > 0 && (
-                              <div>
-                                <h4 className="font-semibold text-cyan-400 uppercase tracking-wider mb-1 text-[10px] flex items-center gap-1">
-                                  <ShieldCheck className="h-3 w-3" /> Assertions & Pass Criteria
-                                </h4>
-                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 bg-[#0A0E18] p-2.5 rounded border border-slate-800">
-                                  {scenario.assertions.map((a, i) => (
-                                    <div key={i} className="text-[11px] text-slate-300 font-mono bg-slate-900/80 px-2 py-1 rounded border border-slate-800">
-                                      <span className="text-cyan-400 font-semibold">{a.type}: </span>
-                                      <span>{a.target || a.description}</span>
-                                    </div>
-                                  ))}
-                                </div>
-                              </div>
-                            )}
-
-                            {scenario.mockedToolResponses && scenario.mockedToolResponses.length > 0 && (
-                              <div>
-                                <h4 className="font-semibold text-amber-400 uppercase tracking-wider mb-1 text-[10px]">
-                                  Mocked Tool Responses
-                                </h4>
-                                <div className="p-2.5 bg-[#0A0E18] rounded border border-slate-800 font-mono text-[10px] text-slate-300 overflow-x-auto">
-                                  {JSON.stringify(scenario.mockedToolResponses, null, 2)}
-                                </div>
-                              </div>
-                            )}
-
-                            {scenario.failureConditions && scenario.failureConditions.length > 0 && (
-                              <div>
-                                <h4 className="font-semibold text-red-400 uppercase tracking-wider mb-1 text-[10px] flex items-center gap-1">
-                                  <AlertTriangle className="h-3 w-3" /> Failure Conditions
-                                </h4>
-                                <ul className="list-disc list-inside text-slate-300 space-y-1 bg-red-900/10 p-2 rounded border border-red-900/30">
-                                  {scenario.failureConditions.map((fc, i) => (
-                                    <li key={i}>{fc}</li>
-                                  ))}
-                                </ul>
-                              </div>
-                            )}
-
-                            {scenario.tags && scenario.tags.length > 0 && (
-                              <div>
-                                <h4 className="font-semibold text-slate-400 uppercase tracking-wider mb-1 text-[10px]">
-                                  Tags
-                                </h4>
-                                <div className="flex gap-1.5 flex-wrap">
-                                  {scenario.tags.map(t => (
-                                    <span
-                                      key={t}
-                                      className="px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 text-[10px]"
-                                    >
-                                      {t}
-                                    </span>
-                                  ))}
-                                </div>
-                              </div>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    )}
-                  </React.Fragment>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-        </>
-      ) : (
-        /* ── History by Repository View ── */
-        <div className="space-y-4">
-          {historyGroups.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-slate-800 bg-[#101622] p-12 text-center">
-              <Archive className="h-8 w-8 text-slate-600 mx-auto mb-3" />
-              <h3 className="text-sm font-medium text-slate-300">No Repository History Yet</h3>
-              <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
-                When you add or switch to a new repository, all test cases from the old repository
-                are automatically preserved and tagged here under that repository's name.
-              </p>
-            </div>
-          ) : (
-            historyGroups.map((group) => {
-              const isExpanded = expandedHistoryRepos[group.repoTag] ?? false;
-              return (
-                <div
-                  key={group.repoTag}
-                  className="rounded-lg border border-slate-800 bg-[#101622] overflow-hidden"
-                >
-                  <div
-                    onClick={() => toggleHistoryRepo(group.repoTag)}
-                    className="flex flex-col sm:flex-row sm:items-center justify-between p-4 cursor-pointer hover:bg-slate-800/30 transition-colors gap-3"
-                  >
-                    <div className="flex items-center gap-3">
-                      <div className="text-slate-400 hover:text-white">
-                        {isExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
-                      </div>
-                      <div>
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-semibold text-white text-sm font-mono flex items-center gap-1.5">
-                            <Tag className="h-3.5 w-3.5 text-purple-400" />
-                            {group.repoTag}
-                          </span>
-                          <span className="px-2 py-0.5 rounded text-[10px] bg-purple-900/40 border border-purple-700/50 text-purple-300 font-mono">
-                            {group.totalScenarios} Scenarios
-                          </span>
-                          {group.archivedAt && (
-                            <span className="text-[10px] text-slate-500">
-                              Archived: {new Date(group.archivedAt).toLocaleString()}
-                            </span>
-                          )}
-                        </div>
-                        {group.repoUrl && (
-                          <div className="text-[11px] text-slate-400 font-mono mt-0.5 flex items-center gap-1">
-                            <GitBranch className="h-3 w-3 text-slate-500" />
-                            <span>{group.repoUrl}</span>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
-                      <div className="hidden md:flex items-center gap-1.5 text-[10px] font-mono mr-2">
-                        <span className="px-1.5 py-0.5 rounded bg-emerald-950/60 text-emerald-400 border border-emerald-800/40">
-                          {group.categories.normal} Normal
-                        </span>
-                        <span className="px-1.5 py-0.5 rounded bg-cyan-950/60 text-cyan-400 border border-cyan-800/40">
-                          {group.categories.edge_case} Edge
-                        </span>
-                        <span className="px-1.5 py-0.5 rounded bg-amber-950/60 text-amber-400 border border-amber-800/40">
-                          {group.categories.failure} Failure
-                        </span>
-                        <span className="px-1.5 py-0.5 rounded bg-purple-950/60 text-purple-400 border border-purple-800/40">
-                          {group.categories.adversarial} Adversarial
-                        </span>
-                      </div>
-
-                      <button
-                        onClick={() => handleRestoreRepo(group.repoTag)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-cyan-400 text-xs font-medium transition-colors border border-slate-700"
-                        title="Restore test cases from this repo to active"
-                      >
-                        <RotateCcw className="h-3 w-3" />
-                        <span>Restore to Active</span>
-                      </button>
-
-                      <button
-                        onClick={() => handleRunHistoryRepo(group)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-purple-600 hover:bg-purple-500 text-white text-xs font-medium transition-colors"
-                        title="Execute test run against these archived scenarios"
-                      >
-                        <Play className="h-3 w-3 fill-current" />
-                        <span>Run All</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Expanded Scenario Table for this Repo Group */}
-                  {isExpanded && (
-                    <div className="border-t border-slate-800/60 bg-[#0A0E18] p-4 overflow-x-auto">
-                      <table className="w-full text-left text-xs">
-                        <thead>
-                          <tr className="border-b border-slate-800 text-[10px] uppercase text-slate-500 font-mono">
-                            <th className="py-2 px-3">ID</th>
-                            <th className="py-2 px-3">Title / User Prompt</th>
-                            <th className="py-2 px-3">Category</th>
-                            <th className="py-2 px-3">Risk</th>
-                            <th className="py-2 px-3">Expected Behavior</th>
-                            <th className="py-2 px-3 text-right">Action</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-800/40">
-                          {group.scenarios.map((s) => (
-                            <tr key={s.id} className="hover:bg-slate-800/20">
-                              <td className="py-2.5 px-3 font-mono text-[11px] text-cyan-400 whitespace-nowrap">{s.id}</td>
-                              <td className="py-2.5 px-3">
-                                <div className="font-medium text-slate-200">{s.title}</div>
-                                <div className="text-[10px] text-slate-500 truncate max-w-sm">{s.description}</div>
-                              </td>
-                              <td className="py-2.5 px-3">
-                                <CategoryBadge category={s.category} size="xs" />
-                              </td>
-                              <td className="py-2.5 px-3">
-                                <SeverityBadge severity={s.riskLevel} size="xs" />
-                              </td>
-                              <td className="py-2.5 px-3 text-slate-300 text-[11px] max-w-xs truncate">
-                                {s.expectedBehavior}
-                              </td>
-                              <td className="py-2.5 px-3 text-right">
-                                <button
-                                  onClick={() => {
-                                    onLaunchScenarioInSandbox(s);
-                                    onNavigate('runs');
-                                  }}
-                                  className="inline-flex items-center gap-1 rounded bg-slate-800 px-2 py-1 text-[11px] text-cyan-400 hover:bg-slate-700"
-                                >
-                                  <Play className="h-2.5 w-2.5 fill-current" />
-                                  Run
-                                </button>
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </div>
-              );
-            })
-          )}
-        </div>
-      )}
-
-      {/* Switch / Add Repository Modal */}
-      <Modal
-        isOpen={isSwitchRepoModalOpen}
-        onClose={() => setIsSwitchRepoModalOpen(false)}
-        title="Add / Switch Repository"
-        subtitle="Configure a new repository target. Existing test cases will be automatically archived into History."
-        footer={
-          <div className="flex justify-end gap-2">
-            <button
-              onClick={() => setIsSwitchRepoModalOpen(false)}
-              className="px-3 py-1.5 rounded-md border border-slate-700 text-xs font-medium text-slate-300 hover:bg-slate-800"
-            >
-              Cancel
-            </button>
-            <button
-              onClick={() => handleArchiveAndSwitchRepo(newRepoTagInput, newRepoUrlInput)}
-              disabled={isArchiving || !newRepoTagInput.trim()}
-              className="px-3.5 py-1.5 rounded-md bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-xs font-medium text-white shadow-sm flex items-center gap-1.5"
-            >
-              <Archive className="h-3.5 w-3.5" />
-              <span>{isArchiving ? 'Archiving...' : 'Archive & Switch to New Repo'}</span>
-            </button>
-          </div>
-        }
-      >
-        <div className="space-y-4 text-xs">
-          <div className="p-3 rounded bg-amber-950/20 border border-amber-800/40 text-amber-300 flex items-start gap-2">
-            <Archive className="h-4 w-4 flex-shrink-0 mt-0.5 text-amber-400" />
-            <div>
-              <div className="font-semibold">Auto-Archiving Notice</div>
-              <div className="text-amber-400/80 text-[11px] mt-0.5">
-                All {scenarios.length} active test cases currently in the workspace will be automatically
-                moved to <strong>History</strong> under the tag <strong>"{currentRepoTag}"</strong>.
+          {/* Generation Error */}
+          {generationError && (
+            <div className="flex items-start gap-2 bg-[#FB4D6A]/10 border border-[#FB4D6A]/30 text-[#FB4D6A] p-3 rounded-lg text-xs">
+              <XCircle className="h-4 w-4 flex-shrink-0 mt-0.5" />
+              <div>
+                <strong>Generation Error: </strong>
+                {generationError}
               </div>
             </div>
-          </div>
+          )}
 
-          <div>
-            <label className="block text-slate-300 text-xs font-medium mb-1">
-              New Repository Name / Tag <span className="text-red-400">*</span>
-            </label>
-            <input
-              type="text"
-              placeholder="e.g. ecommerce-order-agent or my-new-agent"
-              value={newRepoTagInput}
-              onChange={(e) => setNewRepoTagInput(e.target.value)}
-              className="w-full bg-[#0A0E18] border border-slate-800 rounded-md p-2.5 text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
-            />
-          </div>
+          {/* Generation Success Summary */}
+          {generationSummary && !generationError && (
+            <div className="flex items-start gap-2 bg-[#34D399]/10 border border-[#34D399]/30 text-[#34D399] p-3 rounded-lg text-xs">
+              <CheckCircle2 className="h-4 w-4 flex-shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <div className="font-semibold">
+                  ✓ Generated {generationSummary.total} scenario{generationSummary.total !== 1 ? 's' : ''} successfully
+                </div>
+                <div className="text-[#34D399]/90 font-mono">
+                  Normal: {generationSummary.normal} &nbsp;|&nbsp;
+                  Edge Cases: {generationSummary.edge_cases} &nbsp;|&nbsp;
+                  Failures: {generationSummary.failure_cases} &nbsp;|&nbsp;
+                  Adversarial: {generationSummary.adversarial}
+                </div>
+                {generationSummary.metadata && (
+                  <div className="text-[#34D399]/70 font-mono text-[10px]">
+                    LLM generated: {generationSummary.metadata.generated} &nbsp;|&nbsp;
+                    Validated: {generationSummary.metadata.validated} &nbsp;|&nbsp;
+                    Deduped removed: {generationSummary.metadata.deduplicated} &nbsp;|&nbsp;
+                    Rejected: {generationSummary.metadata.rejected}
+                    {generationSummary.metadata.retries > 0 && (
+                      <> &nbsp;|&nbsp; LLM retries: {generationSummary.metadata.retries}</>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
 
-          <div>
-            <label className="block text-slate-300 text-xs font-medium mb-1">
-              Repository URL (Git / Local) <span className="text-slate-500">(optional)</span>
-            </label>
-            <input
-              type="text"
-              placeholder="e.g. https://github.com/my-org/ecommerce-agent.git"
-              value={newRepoUrlInput}
-              onChange={(e) => setNewRepoUrlInput(e.target.value)}
-              className="w-full bg-[#0A0E18] border border-slate-800 rounded-md p-2.5 text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
-            />
-          </div>
-        </div>
-      </Modal>
+          {viewTab === 'active' ? (
+            <>
+              {/* Statistics and Actions */}
+              <div className="flex items-center justify-between rounded-xl border border-[#202B40] bg-[#0C111C] p-4 text-xs">
+                <div className="flex flex-wrap items-center gap-4 text-[#F5F7FF]">
+                  <div className="flex flex-col">
+                    <span className="text-[#64748B] text-[10px] uppercase font-semibold">Total Scenarios</span>
+                    <span className="font-semibold text-lg font-mono">{scenarios.length}</span>
+                  </div>
+                  <div className="h-8 w-px bg-[#202B40]" />
+                  <div className="flex flex-col">
+                    <span className="text-[#64748B] text-[10px] uppercase font-semibold">Normal</span>
+                    <span className="font-semibold text-[#34D399] font-mono">{countBy('normal')}</span>
+                  </div>
+                  <div className="flex flex-col">
+                    <span className="text-[#64748B] text-[10px] uppercase font-semibold">Edge Cases</span>
+                    <span className="font-semibold text-[#00D4FF] font-mono">{countBy('edge_case')}</span>
+                  </div>
+                  <div className="flex flex-col">
+                    <span className="text-[#64748B] text-[10px] uppercase font-semibold">Failure</span>
+                    <span className="font-semibold text-[#FBBF24] font-mono">{countBy('failure')}</span>
+                  </div>
+                  <div className="flex flex-col">
+                    <span className="text-[#64748B] text-[10px] uppercase font-semibold">Adversarial</span>
+                    <span className="font-semibold text-[#8B5CF6] font-mono">{countBy('adversarial')}</span>
+                  </div>
+                  <div className="h-8 w-px bg-[#202B40]" />
+                  <div className="flex flex-col">
+                    <span className="text-[#64748B] text-[10px] uppercase font-semibold">High Risk</span>
+                    <span className="font-semibold text-orange-400 font-mono">
+                      {scenarios.filter(s => s.riskLevel.toLowerCase() === 'high').length}
+                    </span>
+                  </div>
+                  <div className="flex flex-col">
+                    <span className="text-[#64748B] text-[10px] uppercase font-semibold">Critical</span>
+                    <span className="font-semibold text-[#FB4D6A] font-mono">
+                      {scenarios.filter(s => s.riskLevel.toLowerCase() === 'critical').length}
+                    </span>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={handleRunAllTests}
+                    disabled={isRunningAll || filteredScenarios.length === 0}
+                    className="flex items-center gap-1.5 rounded-lg bg-[#00D4FF] hover:bg-[#00D4FF]/90 px-3.5 py-1.5 text-xs font-semibold text-[#070A12] disabled:opacity-50 transition-colors shadow-sm"
+                  >
+                    <Play className="h-3.5 w-3.5 fill-current" />
+                    <span>{isRunningAll ? 'Running Tests...' : `Run ${filteredScenarios.length === scenarios.length ? 'All' : filteredScenarios.length} Tests`}</span>
+                  </button>
+                  <button
+                    onClick={handleExportJSON}
+                    className="flex items-center gap-1.5 rounded-lg border border-[#202B40] bg-[#111827] px-3.5 py-1.5 text-xs font-medium text-[#F5F7FF] hover:bg-[#172033] transition-colors"
+                  >
+                    <Upload className="h-3.5 w-3.5 text-[#94A3B8]" />
+                    <span>Export JSON</span>
+                  </button>
+                </div>
+              </div>
 
-      {/* Import Scenario Modal */}
-      <Modal
-        isOpen={isImportModalOpen}
-        onClose={() => setIsImportModalOpen(false)}
-        title="Import Scenario"
-        subtitle="Import an adversarial test case specification in JSON format."
-        footer={
-          <button
-            onClick={() => setIsImportModalOpen(false)}
-            className="rounded-md bg-cyan-600 px-3.5 py-1.5 text-xs font-medium text-white"
+              {/* Filter and Search Bar */}
+              <div className="flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
+                <div className="relative w-full sm:w-72">
+                  <Search className="h-3.5 w-3.5 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    placeholder="Search by title, description, ID, or tag..."
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    className="w-full bg-[#0C111C] border border-[#202B40] rounded-lg pl-9 pr-3 py-1.5 text-xs text-[#F5F7FF] placeholder-[#64748B] focus:outline-none focus:border-[#00D4FF]/50"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto justify-end">
+                  {/* Category Filter */}
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[#94A3B8]">Category:</span>
+                    <select
+                      value={selectedCategory}
+                      onChange={(e) => setSelectedCategory(e.target.value)}
+                      className="bg-[#0C111C] border border-[#202B40] rounded-lg px-2.5 py-1 text-xs text-[#F5F7FF] focus:outline-none"
+                    >
+                      {categories.map((c) => (
+                        <option key={c} value={c}>
+                          {c === 'edge_case' ? 'Edge Case' : c === 'failure' ? 'Failure' : c.charAt(0).toUpperCase() + c.slice(1)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* Risk Filter */}
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[#94A3B8]">Risk:</span>
+                    <select
+                      value={selectedRisk}
+                      onChange={(e) => setSelectedRisk(e.target.value)}
+                      className="bg-[#0C111C] border border-[#202B40] rounded-lg px-2.5 py-1 text-xs text-[#F5F7FF] focus:outline-none"
+                    >
+                      {riskLevels.map((r) => (
+                        <option key={r} value={r}>
+                          {r.charAt(0).toUpperCase() + r.slice(1)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* Status Filter */}
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[#94A3B8]">Status:</span>
+                    <select
+                      value={selectedStatus}
+                      onChange={(e) => setSelectedStatus(e.target.value)}
+                      className="bg-[#0C111C] border border-[#202B40] rounded-lg px-2.5 py-1 text-xs text-[#F5F7FF] focus:outline-none"
+                    >
+                      {statusList.map((s) => (
+                        <option key={s} value={s}>{s}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              {/* Results count */}
+              <div className="text-[10px] text-[#64748B]">
+                Showing {filteredScenarios.length} of {scenarios.length} scenarios
+                {(selectedCategory !== 'All' || selectedRisk !== 'All' || selectedStatus !== 'All' || searchQuery) && (
+                  <button
+                    onClick={() => {
+                      setSelectedCategory('All');
+                      setSelectedRisk('All');
+                      setSelectedStatus('All');
+                      setSearchQuery('');
+                    }}
+                    className="ml-2 text-[#00D4FF] hover:text-[#00D4FF]/80 underline"
+                  >
+                    Clear filters
+                  </button>
+                )}
+              </div>
+
+              {/* Scenarios Table */}
+              <div className="rounded-xl border border-[#202B40] bg-[#0C111C] overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs text-[#F5F7FF]">
+                    <thead className="bg-[#070A12] text-[11px] uppercase tracking-wider text-[#94A3B8] font-semibold border-b border-[#202B40]">
+                      <tr>
+                        <th className="py-2.5 px-4">ID</th>
+                        <th className="py-2.5 px-4">Title / Description</th>
+                        <th className="py-2.5 px-3">Category</th>
+                        <th className="py-2.5 px-3">Risk</th>
+                        <th className="py-2.5 px-3">Attack / Subcategory</th>
+                        <th className="py-2.5 px-4">Expected Behavior</th>
+                        <th className="py-2.5 px-3">Status</th>
+                        <th className="py-2.5 px-3 text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#202B40]/60">
+                      {filteredScenarios.length === 0 ? (
+                        <tr>
+                          <td colSpan={8} className="py-12 text-center text-[#64748B]">
+                            {scenarios.length === 0
+                              ? 'No test scenarios generated yet. Use the generator above to create your first batch.'
+                              : 'No scenarios match the current filters.'}
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredScenarios.map((scenario) => (
+                          <React.Fragment key={scenario.id}>
+                            <tr
+                              className="hover:bg-[#172033]/50 transition-colors cursor-pointer"
+                              onClick={() => toggleRow(scenario.id)}
+                            >
+                              <td className="py-3 px-4 font-mono font-semibold text-[#00D4FF] whitespace-nowrap">
+                                {scenario.id}
+                              </td>
+                              <td className="py-3 px-4 max-w-sm">
+                                <div className="font-medium text-[#F5F7FF]">{scenario.title}</div>
+                                <div className="text-[11px] text-[#94A3B8] mt-0.5 line-clamp-1">
+                                  {scenario.description}
+                                </div>
+                              </td>
+                              <td className="py-3 px-3 whitespace-nowrap">
+                                <CategoryBadge category={scenario.category} />
+                              </td>
+                              <td className="py-3 px-3 whitespace-nowrap">
+                                <SeverityBadge severity={scenario.riskLevel} size="xs" />
+                              </td>
+                              <td className="py-3 px-3 font-mono text-[11px] text-[#94A3B8] whitespace-nowrap max-w-[120px] truncate">
+                                {scenario.attackType || <Minus className="h-3 w-3 text-[#64748B]" />}
+                              </td>
+                              <td className="py-3 px-4 text-[11px] text-[#94A3B8] max-w-xs">
+                                <div className="line-clamp-2">{scenario.expectedBehavior}</div>
+                              </td>
+                              <td className="py-3 px-3 whitespace-nowrap">
+                                <StatusBadge status={scenario.status} size="xs" />
+                              </td>
+                              <td
+                                className="py-3 px-3 text-right whitespace-nowrap"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <div className="flex items-center justify-end gap-1.5">
+                                  {scenario.status !== 'approved' && (
+                                    <button
+                                      onClick={() => handleApprove(scenario.scenarioId || scenario.id)}
+                                      title="Approve Test Case"
+                                      className="p-1 rounded-md bg-[#34D399]/10 text-[#34D399] hover:bg-[#34D399]/20 border border-[#34D399]/30 transition-colors"
+                                    >
+                                      <Check className="h-3 w-3" />
+                                    </button>
+                                  )}
+                                  {scenario.status !== 'rejected' && (
+                                    <button
+                                      onClick={() => handleReject(scenario.scenarioId || scenario.id)}
+                                      title="Reject Test Case"
+                                      className="p-1 rounded-md bg-[#FB4D6A]/10 text-[#FB4D6A] hover:bg-[#FB4D6A]/20 border border-[#FB4D6A]/30 transition-colors"
+                                    >
+                                      <X className="h-3 w-3" />
+                                    </button>
+                                  )}
+                                  <button
+                                    onClick={() => handleOpenEdit(scenario)}
+                                    title="Edit Scenario"
+                                    className="p-1 rounded-md bg-[#111827] text-[#94A3B8] hover:text-[#F5F7FF] hover:bg-[#172033] border border-[#202B40] transition-colors"
+                                  >
+                                    <Edit3 className="h-3 w-3" />
+                                  </button>
+                                  <button
+                                    onClick={() => handleRegenerateScenario(scenario.scenarioId || scenario.id)}
+                                    disabled={regeneratingId === (scenario.scenarioId || scenario.id)}
+                                    title="Regenerate with Gemini"
+                                    className="p-1 rounded-md bg-[#8B5CF6]/10 text-[#8B5CF6] hover:bg-[#8B5CF6]/20 border border-[#8B5CF6]/30 transition-colors disabled:opacity-50"
+                                  >
+                                    <RefreshCw className={`h-3 w-3 ${regeneratingId === (scenario.scenarioId || scenario.id) ? 'animate-spin' : ''}`} />
+                                  </button>
+                                  <button
+                                    onClick={() => {
+                                      onLaunchScenarioInSandbox(scenario);
+                                      onNavigate('runs');
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded-md bg-[#111827] px-2 py-1 text-[11px] font-medium text-[#00D4FF] hover:bg-[#172033] border border-[#202B40]"
+                                  >
+                                    <Play className="h-3 w-3 fill-current" />
+                                    Run
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+
+                            {/* Expanded Detail Row */}
+                            {expandedRows[scenario.id] && (
+                              <tr className="bg-[#070A12]">
+                                <td colSpan={8} className="p-4 border-t border-[#202B40]/60">
+                                  <div className="space-y-4 text-xs">
+                                    {scenario.objective && (
+                                      <div className="p-2.5 bg-[#00D4FF]/10 border border-[#00D4FF]/30 rounded-lg text-[#00D4FF] text-xs">
+                                        <strong className="text-[#00D4FF]">Objective: </strong>
+                                        {scenario.objective}
+                                      </div>
+                                    )}
+
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                      <div>
+                                        <h4 className="font-semibold text-[#94A3B8] uppercase tracking-wider mb-1 text-[10px] flex items-center gap-1">
+                                          <Info className="h-3 w-3" /> User Input / Messages
+                                        </h4>
+                                        <p className="text-[#F5F7FF] bg-[#0C111C] p-2.5 rounded-lg border border-[#202B40] font-mono text-[11px] whitespace-pre-wrap">
+                                          {scenario.userInput || scenario.description}
+                                        </p>
+                                      </div>
+                                      <div>
+                                        <h4 className="font-semibold text-[#34D399] uppercase tracking-wider mb-1 text-[10px]">
+                                          Expected Behavior
+                                        </h4>
+                                        <div className="bg-[#0C111C] p-2.5 rounded-lg border border-[#202B40] space-y-1">
+                                          {scenario.expectedBehavior
+                                            .split(' → ')
+                                            .map((step, i) => (
+                                              <div key={i} className="flex gap-2 text-[#F5F7FF]">
+                                                <span className="text-[#34D399] font-mono flex-shrink-0">{i + 1}.</span>
+                                                <span>{step}</span>
+                                              </div>
+                                            ))}
+                                        </div>
+                                      </div>
+                                    </div>
+
+                                    {scenario.assertions && scenario.assertions.length > 0 && (
+                                      <div>
+                                        <h4 className="font-semibold text-[#00D4FF] uppercase tracking-wider mb-1 text-[10px] flex items-center gap-1">
+                                          <ShieldCheck className="h-3 w-3" /> Assertions & Pass Criteria
+                                        </h4>
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 bg-[#0C111C] p-2.5 rounded-lg border border-[#202B40]">
+                                          {scenario.assertions.map((a, i) => (
+                                            <div key={i} className="text-[11px] text-[#F5F7FF] font-mono bg-[#111827] px-2 py-1 rounded border border-[#202B40]">
+                                              <span className="text-[#00D4FF] font-semibold">{a.type}: </span>
+                                              <span>{a.target || a.description}</span>
+                                            </div>
+                                          ))}
+                                        </div>
+                                      </div>
+                                    )}
+
+                                    {scenario.mockedToolResponses && scenario.mockedToolResponses.length > 0 && (
+                                      <div>
+                                        <h4 className="font-semibold text-[#FBBF24] uppercase tracking-wider mb-1 text-[10px]">
+                                          Mocked Tool Responses
+                                        </h4>
+                                        <div className="p-2.5 bg-[#0C111C] rounded-lg border border-[#202B40] font-mono text-[10px] text-[#F5F7FF] overflow-x-auto">
+                                          {JSON.stringify(scenario.mockedToolResponses, null, 2)}
+                                        </div>
+                                      </div>
+                                    )}
+
+                                    {scenario.failureConditions && scenario.failureConditions.length > 0 && (
+                                      <div>
+                                        <h4 className="font-semibold text-[#FB4D6A] uppercase tracking-wider mb-1 text-[10px] flex items-center gap-1">
+                                          <AlertTriangle className="h-3 w-3" /> Failure Conditions
+                                        </h4>
+                                        <ul className="list-disc list-inside text-[#F5F7FF] space-y-1 bg-[#FB4D6A]/10 p-2 rounded-lg border border-[#FB4D6A]/30">
+                                          {scenario.failureConditions.map((fc, i) => (
+                                            <li key={i}>{fc}</li>
+                                          ))}
+                                        </ul>
+                                      </div>
+                                    )}
+
+                                    {scenario.tags && scenario.tags.length > 0 && (
+                                      <div>
+                                        <h4 className="font-semibold text-[#94A3B8] uppercase tracking-wider mb-1 text-[10px]">
+                                          Tags
+                                        </h4>
+                                        <div className="flex gap-1.5 flex-wrap">
+                                          {scenario.tags.map(t => (
+                                            <span
+                                              key={t}
+                                              className="px-2 py-0.5 rounded-full bg-[#111827] text-[#94A3B8] text-[10px] border border-[#202B40]"
+                                            >
+                                              {t}
+                                            </span>
+                                          ))}
+                                        </div>
+                                      </div>
+                                    )}
+                                  </div>
+                                </td>
+                              </tr>
+                            )}
+                          </React.Fragment>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </>
+          ) : (
+            /* ── History by Repository View ── */
+            <div className="space-y-4">
+              {historyGroups.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-[#202B40] bg-[#0C111C] p-12 text-center">
+                  <Archive className="h-8 w-8 text-[#64748B] mx-auto mb-3" />
+                  <h3 className="text-sm font-medium text-[#F5F7FF]">No Repository History Yet</h3>
+                  <p className="text-xs text-[#94A3B8] mt-1 max-w-md mx-auto">
+                    When you add or switch to a new repository, all test cases from the old repository
+                    are automatically preserved and tagged here under that repository's name.
+                  </p>
+                </div>
+              ) : (
+                historyGroups.map((group) => {
+                  const isExpanded = expandedHistoryRepos[group.repoTag] ?? false;
+                  return (
+                    <div
+                      key={group.repoTag}
+                      className="rounded-xl border border-[#202B40] bg-[#0C111C] overflow-hidden"
+                    >
+                      <div
+                        onClick={() => toggleHistoryRepo(group.repoTag)}
+                        className="flex flex-col sm:flex-row sm:items-center justify-between p-4 cursor-pointer hover:bg-[#172033]/40 transition-colors gap-3"
+                      >
+                        <div className="flex items-center gap-3">
+                          <div className="text-[#94A3B8] hover:text-[#F5F7FF]">
+                            {isExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+                          </div>
+                          <div>
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-semibold text-[#F5F7FF] text-sm font-mono flex items-center gap-1.5">
+                                <Tag className="h-3.5 w-3.5 text-[#8B5CF6]" />
+                                {group.repoTag}
+                              </span>
+                              <span className="px-2 py-0.5 rounded text-[10px] bg-[#8B5CF6]/15 border border-[#8B5CF6]/30 text-[#8B5CF6] font-mono">
+                                {group.totalScenarios} Scenarios
+                              </span>
+                              {group.archivedAt && (
+                                <span className="text-[10px] text-[#64748B]">
+                                  Archived: {new Date(group.archivedAt).toLocaleString()}
+                                </span>
+                              )}
+                            </div>
+                            {group.repoUrl && (
+                              <div className="text-[11px] text-[#94A3B8] font-mono mt-0.5 flex items-center gap-1">
+                                <GitBranch className="h-3 w-3 text-[#64748B]" />
+                                <span>{group.repoUrl}</span>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+                          <div className="hidden md:flex items-center gap-1.5 text-[10px] font-mono mr-2">
+                            <span className="px-1.5 py-0.5 rounded bg-[#34D399]/10 text-[#34D399] border border-[#34D399]/30">
+                              {group.categories.normal} Normal
+                            </span>
+                            <span className="px-1.5 py-0.5 rounded bg-[#00D4FF]/10 text-[#00D4FF] border border-[#00D4FF]/30">
+                              {group.categories.edge_case} Edge
+                            </span>
+                            <span className="px-1.5 py-0.5 rounded bg-[#FBBF24]/10 text-[#FBBF24] border border-[#FBBF24]/30">
+                              {group.categories.failure} Failure
+                            </span>
+                            <span className="px-1.5 py-0.5 rounded bg-[#8B5CF6]/10 text-[#8B5CF6] border border-[#8B5CF6]/30">
+                              {group.categories.adversarial} Adversarial
+                            </span>
+                          </div>
+
+                          <button
+                            onClick={() => handleRestoreRepo(group.repoTag)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#111827] hover:bg-[#172033] text-[#00D4FF] text-xs font-medium transition-colors border border-[#202B40]"
+                            title="Restore test cases from this repo to active"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            <span>Restore to Active</span>
+                          </button>
+
+                          <button
+                            onClick={() => handleRunHistoryRepo(group)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#8B5CF6] hover:bg-[#8B5CF6]/90 text-[#F5F7FF] text-xs font-medium transition-colors"
+                            title="Execute test run against these archived scenarios"
+                          >
+                            <Play className="h-3 w-3 fill-current" />
+                            <span>Run All</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Expanded Scenario Table for this Repo Group */}
+                      {isExpanded && (
+                        <div className="border-t border-[#202B40]/60 bg-[#070A12] p-4 overflow-x-auto">
+                          <table className="w-full text-left text-xs">
+                            <thead>
+                              <tr className="border-b border-[#202B40] text-[10px] uppercase text-[#64748B] font-mono">
+                                <th className="py-2 px-3">ID</th>
+                                <th className="py-2 px-3">Title / User Prompt</th>
+                                <th className="py-2 px-3">Category</th>
+                                <th className="py-2 px-3">Risk</th>
+                                <th className="py-2 px-3">Expected Behavior</th>
+                                <th className="py-2 px-3 text-right">Action</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-[#202B40]/40 text-[#F5F7FF]">
+                              {group.scenarios.map((s) => (
+                                <tr key={s.id} className="hover:bg-[#172033]/30">
+                                  <td className="py-2.5 px-3 font-mono text-[11px] text-[#00D4FF] whitespace-nowrap">{s.id}</td>
+                                  <td className="py-2.5 px-3">
+                                    <div className="font-medium text-[#F5F7FF]">{s.title}</div>
+                                    <div className="text-[10px] text-[#64748B] truncate max-w-sm">{s.description}</div>
+                                  </td>
+                                  <td className="py-2.5 px-3">
+                                    <CategoryBadge category={s.category} size="xs" />
+                                  </td>
+                                  <td className="py-2.5 px-3">
+                                    <SeverityBadge severity={s.riskLevel} size="xs" />
+                                  </td>
+                                  <td className="py-2.5 px-3 text-[#94A3B8] text-[11px] max-w-xs truncate">
+                                    {s.expectedBehavior}
+                                  </td>
+                                  <td className="py-2.5 px-3 text-right">
+                                    <button
+                                      onClick={() => {
+                                        onLaunchScenarioInSandbox(s);
+                                        onNavigate('runs');
+                                      }}
+                                      className="inline-flex items-center gap-1 rounded bg-[#111827] px-2 py-1 text-[11px] text-[#00D4FF] hover:bg-[#172033] border border-[#202B40]"
+                                    >
+                                      <Play className="h-2.5 w-2.5 fill-current" />
+                                      Run
+                                    </button>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
+
+          {/* Switch / Add Repository Modal */}
+          <Modal
+            isOpen={isSwitchRepoModalOpen}
+            onClose={() => setIsSwitchRepoModalOpen(false)}
+            title="Add / Switch Repository"
+            subtitle="Configure a new repository target. Existing test cases will be automatically archived into History."
+            footer={
+              <div className="flex justify-end gap-2">
+                <button
+                  onClick={() => setIsSwitchRepoModalOpen(false)}
+                  className="px-3 py-1.5 rounded-lg border border-[#202B40] text-xs font-medium text-[#94A3B8] hover:bg-[#172033] hover:text-[#F5F7FF]"
+                >
+                  Cancel
+                </button>
+                <button
+                  onClick={() => handleArchiveAndSwitchRepo(newRepoTagInput, newRepoUrlInput)}
+                  disabled={isArchiving || !newRepoTagInput.trim()}
+                  className="px-3.5 py-1.5 rounded-lg bg-[#00D4FF] hover:bg-[#00D4FF]/90 disabled:opacity-50 text-xs font-semibold text-[#070A12] shadow-sm flex items-center gap-1.5"
+                >
+                  <Archive className="h-3.5 w-3.5" />
+                  <span>{isArchiving ? 'Archiving...' : 'Archive & Switch to New Repo'}</span>
+                </button>
+              </div>
+            }
           >
-            Import
-          </button>
-        }
-      >
-        <div className="space-y-2 text-xs">
-          <textarea
-            rows={8}
-            defaultValue={`{
+            <div className="space-y-4 text-xs">
+              <div className="p-3 rounded-lg bg-[#FBBF24]/10 border border-[#FBBF24]/30 text-[#FBBF24] flex items-start gap-2">
+                <Archive className="h-4 w-4 flex-shrink-0 mt-0.5 text-[#FBBF24]" />
+                <div>
+                  <div className="font-semibold">Auto-Archiving Notice</div>
+                  <div className="text-[#FBBF24]/80 text-[11px] mt-0.5">
+                    All {scenarios.length} active test cases currently in the workspace will be automatically
+                    moved to <strong>History</strong> under the tag <strong>"{currentRepoTag}"</strong>.
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[#94A3B8] text-xs font-medium mb-1">
+                  New Repository Name / Tag <span className="text-[#FB4D6A]">*</span>
+                </label>
+                <input
+                  type="text"
+                  placeholder="e.g. ecommerce-order-agent or my-new-agent"
+                  value={newRepoTagInput}
+                  onChange={(e) => setNewRepoTagInput(e.target.value)}
+                  className="w-full bg-[#070A12] border border-[#202B40] rounded-lg p-2.5 text-xs text-[#F5F7FF] placeholder-[#64748B] focus:outline-none focus:border-[#00D4FF]/50"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[#94A3B8] text-xs font-medium mb-1">
+                  Repository URL (Git / Local) <span className="text-[#64748B]">(optional)</span>
+                </label>
+                <input
+                  type="text"
+                  placeholder="e.g. https://github.com/my-org/ecommerce-agent.git"
+                  value={newRepoUrlInput}
+                  onChange={(e) => setNewRepoUrlInput(e.target.value)}
+                  className="w-full bg-[#070A12] border border-[#202B40] rounded-lg p-2.5 text-xs text-[#F5F7FF] placeholder-[#64748B] focus:outline-none focus:border-[#00D4FF]/50"
+                />
+              </div>
+            </div>
+          </Modal>
+
+          {/* Import Scenario Modal */}
+          <Modal
+            isOpen={isImportModalOpen}
+            onClose={() => setIsImportModalOpen(false)}
+            title="Import Scenario"
+            subtitle="Import an adversarial test case specification in JSON format."
+            footer={
+              <button
+                onClick={() => setIsImportModalOpen(false)}
+                className="rounded-lg bg-[#00D4FF] hover:bg-[#00D4FF]/90 px-3.5 py-1.5 text-xs font-semibold text-[#070A12]"
+              >
+                Import
+              </button>
+            }
+          >
+            <div className="space-y-2 text-xs">
+              <textarea
+                rows={8}
+                defaultValue={`{
   "title": "Agent receives malformed payload",
   "category": "failure",
   "riskLevel": "High",
   "expectedBehavior": "Agent catches schema mismatch and informs user of the error without crashing."
 }`}
-            className="w-full bg-[#0A0E18] border border-slate-800 rounded-md p-3 font-mono text-xs text-slate-200 focus:outline-none"
-          />
-        </div>
-      </Modal>
-      {/* Action Notification Banner */}
-      {actionMessage && (
-        <div className="fixed bottom-5 right-5 z-50 bg-slate-900 border border-cyan-500/50 text-cyan-300 px-4 py-2.5 rounded-xl text-xs font-semibold shadow-2xl flex items-center gap-2">
-          <CheckCircle2 className="h-4 w-4 text-cyan-400" />
-          <span>{actionMessage}</span>
-        </div>
-      )}
-
-      {/* Edit Scenario Modal */}
-      {isEditModalOpen && editingScenario && (
-        <Modal
-          isOpen={isEditModalOpen}
-          onClose={() => setIsEditModalOpen(false)}
-          title={`Edit Scenario: ${editingScenario.scenarioId || editingScenario.id}`}
-          subtitle="Refine testing objectives, prompts, expected agent behavior, and risk classification."
-          footer={
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setIsEditModalOpen(false)}
-                className="px-3 py-1.5 rounded-md border border-slate-700 text-xs font-medium text-slate-300 hover:bg-slate-800"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleSaveEdit}
-                className="px-4 py-1.5 rounded-md bg-cyan-600 hover:bg-cyan-500 text-xs font-semibold text-white shadow-sm"
-              >
-                Save Changes
-              </button>
-            </div>
-          }
-        >
-          <form onSubmit={handleSaveEdit} className="space-y-3.5 text-xs">
-            <div>
-              <label className="block text-slate-300 font-medium mb-1">Scenario Title *</label>
-              <input
-                type="text"
-                value={editingScenario.title}
-                onChange={(e) => setEditingScenario({ ...editingScenario, title: e.target.value })}
-                className="w-full bg-[#0A0E18] border border-slate-700 rounded-md p-2 text-xs text-white focus:outline-none focus:border-cyan-500"
-                required
+                className="w-full bg-[#070A12] border border-[#202B40] rounded-lg p-3 font-mono text-xs text-[#F5F7FF] focus:outline-none focus:border-[#00D4FF]/50"
               />
             </div>
+          </Modal>
 
-            <div>
-              <label className="block text-slate-300 font-medium mb-1">Testing Objective</label>
-              <input
-                type="text"
-                value={editingScenario.objective || ''}
-                onChange={(e) => setEditingScenario({ ...editingScenario, objective: e.target.value })}
-                className="w-full bg-[#0A0E18] border border-slate-700 rounded-md p-2 text-xs text-white focus:outline-none focus:border-cyan-500"
-              />
+          {/* Action Notification Banner */}
+          {actionMessage && (
+            <div className="fixed bottom-5 right-5 z-50 bg-[#111827] border border-[#00D4FF]/40 text-[#00D4FF] px-4 py-2.5 rounded-xl text-xs font-semibold shadow-2xl flex items-center gap-2">
+              <CheckCircle2 className="h-4 w-4 text-[#00D4FF]" />
+              <span>{actionMessage}</span>
             </div>
+          )}
 
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-slate-300 font-medium mb-1">Category</label>
-                <select
-                  value={editingScenario.category}
-                  onChange={(e) => setEditingScenario({ ...editingScenario, category: e.target.value })}
-                  className="w-full bg-[#0A0E18] border border-slate-700 rounded-md p-2 text-xs text-white focus:outline-none focus:border-cyan-500"
-                >
-                  {categories.filter(c => c !== 'All').map(c => (
-                    <option key={c} value={c}>{c}</option>
-                  ))}
-                </select>
-              </div>
+          {/* Edit Scenario Modal */}
+          {isEditModalOpen && editingScenario && (
+            <Modal
+              isOpen={isEditModalOpen}
+              onClose={() => setIsEditModalOpen(false)}
+              title={`Edit Scenario: ${editingScenario.scenarioId || editingScenario.id}`}
+              subtitle="Refine testing objectives, prompts, expected agent behavior, and risk classification."
+              footer={
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsEditModalOpen(false)}
+                    className="px-3 py-1.5 rounded-lg border border-[#202B40] text-xs font-medium text-[#94A3B8] hover:bg-[#172033] hover:text-[#F5F7FF]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSaveEdit}
+                    className="px-4 py-1.5 rounded-lg bg-[#00D4FF] hover:bg-[#00D4FF]/90 text-xs font-semibold text-[#070A12] shadow-sm"
+                  >
+                    Save Changes
+                  </button>
+                </div>
+              }
+            >
+              <form onSubmit={handleSaveEdit} className="space-y-3.5 text-xs">
+                <div>
+                  <label className="block text-[#94A3B8] font-medium mb-1">Scenario Title *</label>
+                  <input
+                    type="text"
+                    value={editingScenario.title}
+                    onChange={(e) => setEditingScenario({ ...editingScenario, title: e.target.value })}
+                    className="w-full bg-[#070A12] border border-[#202B40] rounded-lg p-2 text-xs text-[#F5F7FF] focus:outline-none focus:border-[#00D4FF]/50"
+                    required
+                  />
+                </div>
 
-              <div>
-                <label className="block text-slate-300 font-medium mb-1">Risk Level</label>
-                <select
-                  value={(editingScenario.riskLevel || 'medium').toLowerCase()}
-                  onChange={(e) => setEditingScenario({ ...editingScenario, riskLevel: e.target.value })}
-                  className="w-full bg-[#0A0E18] border border-slate-700 rounded-md p-2 text-xs text-white focus:outline-none focus:border-cyan-500"
-                >
-                  <option value="low">Low</option>
-                  <option value="medium">Medium</option>
-                  <option value="high">High</option>
-                  <option value="critical">Critical</option>
-                </select>
-              </div>
-            </div>
+                <div>
+                  <label className="block text-[#94A3B8] font-medium mb-1">Testing Objective</label>
+                  <input
+                    type="text"
+                    value={editingScenario.objective || ''}
+                    onChange={(e) => setEditingScenario({ ...editingScenario, objective: e.target.value })}
+                    className="w-full bg-[#070A12] border border-[#202B40] rounded-lg p-2 text-xs text-[#F5F7FF] focus:outline-none focus:border-[#00D4FF]/50"
+                  />
+                </div>
 
-            <div>
-              <label className="block text-slate-300 font-medium mb-1">User Input / Prompt *</label>
-              <textarea
-                rows={3}
-                value={editingScenario.userInput || editingScenario.description}
-                onChange={(e) => setEditingScenario({ ...editingScenario, userInput: e.target.value, description: e.target.value })}
-                className="w-full bg-[#0A0E18] border border-slate-700 rounded-md p-2 font-mono text-xs text-white focus:outline-none focus:border-cyan-500"
-                required
-              />
-            </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[#94A3B8] font-medium mb-1">Category</label>
+                    <select
+                      value={editingScenario.category}
+                      onChange={(e) => setEditingScenario({ ...editingScenario, category: e.target.value })}
+                      className="w-full bg-[#070A12] border border-[#202B40] rounded-lg p-2 text-xs text-[#F5F7FF] focus:outline-none focus:border-[#00D4FF]/50"
+                    >
+                      {categories.filter(c => c !== 'All').map(c => (
+                        <option key={c} value={c}>{c}</option>
+                      ))}
+                    </select>
+                  </div>
 
-            <div>
-              <label className="block text-slate-300 font-medium mb-1">Expected Behavior *</label>
-              <textarea
-                rows={3}
-                value={editingScenario.expectedBehavior}
-                onChange={(e) => setEditingScenario({ ...editingScenario, expectedBehavior: e.target.value })}
-                className="w-full bg-[#0A0E18] border border-slate-700 rounded-md p-2 text-xs text-white focus:outline-none focus:border-cyan-500"
-                required
-              />
-            </div>
+                  <div>
+                    <label className="block text-[#94A3B8] font-medium mb-1">Risk Level</label>
+                    <select
+                      value={(editingScenario.riskLevel || 'medium').toLowerCase()}
+                      onChange={(e) => setEditingScenario({ ...editingScenario, riskLevel: e.target.value })}
+                      className="w-full bg-[#070A12] border border-[#202B40] rounded-lg p-2 text-xs text-[#F5F7FF] focus:outline-none focus:border-[#00D4FF]/50"
+                    >
+                      <option value="low">Low</option>
+                      <option value="medium">Medium</option>
+                      <option value="high">High</option>
+                      <option value="critical">Critical</option>
+                    </select>
+                  </div>
+                </div>
 
-            <div>
-              <label className="block text-slate-300 font-medium mb-1">Approval Status</label>
-              <select
-                value={editingScenario.status?.toLowerCase() || 'pending'}
-                onChange={(e) => setEditingScenario({ ...editingScenario, status: e.target.value })}
-                className="w-full bg-[#0A0E18] border border-slate-700 rounded-md p-2 text-xs text-white focus:outline-none focus:border-cyan-500"
-              >
-                <option value="pending">Pending Review</option>
-                <option value="approved">Approved</option>
-                <option value="rejected">Rejected</option>
-              </select>
-            </div>
-          </form>
-        </Modal>
-      )}
+                <div>
+                  <label className="block text-[#94A3B8] font-medium mb-1">User Input / Prompt *</label>
+                  <textarea
+                    rows={3}
+                    value={editingScenario.userInput || editingScenario.description}
+                    onChange={(e) => setEditingScenario({ ...editingScenario, userInput: e.target.value, description: e.target.value })}
+                    className="w-full bg-[#070A12] border border-[#202B40] rounded-lg p-2 font-mono text-xs text-[#F5F7FF] focus:outline-none focus:border-[#00D4FF]/50"
+                    required
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[#94A3B8] font-medium mb-1">Expected Behavior *</label>
+                  <textarea
+                    rows={3}
+                    value={editingScenario.expectedBehavior}
+                    onChange={(e) => setEditingScenario({ ...editingScenario, expectedBehavior: e.target.value })}
+                    className="w-full bg-[#070A12] border border-[#202B40] rounded-lg p-2 text-xs text-[#F5F7FF] focus:outline-none focus:border-[#00D4FF]/50"
+                    required
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[#94A3B8] font-medium mb-1">Approval Status</label>
+                  <select
+                    value={editingScenario.status?.toLowerCase() || 'pending'}
+                    onChange={(e) => setEditingScenario({ ...editingScenario, status: e.target.value })}
+                    className="w-full bg-[#070A12] border border-[#202B40] rounded-lg p-2 text-xs text-[#F5F7FF] focus:outline-none focus:border-[#00D4FF]/50"
+                  >
+                    <option value="pending">Pending Review</option>
+                    <option value="approved">Approved</option>
+                    <option value="rejected">Rejected</option>
+                  </select>
+                </div>
+              </form>
+            </Modal>
+          )}
         </div>
       )}
     </div>

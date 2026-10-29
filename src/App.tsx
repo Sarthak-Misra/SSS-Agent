@@ -19,8 +19,8 @@ import { apiFetch } from './api/client';
 
 export function App() {
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => authService.isAuthenticated());
-  
-  // Existing states
+
+  // Navigation and state
   const [currentPage, setCurrentPage] = useState<NavPage>('overview');
   const [selectedAgentId, setSelectedAgentId] = useState<string>('');
   const [selectedVersion, setSelectedVersion] = useState<string>('v1.0');
@@ -46,17 +46,16 @@ export function App() {
   // Fetch failure count for the sidebar badge
   useEffect(() => {
     if (!isAuthenticated) return;
-    
+
     apiFetch('/api/dashboard')
-      .then(res => res.json())
-      .then(data => {
+      .then((res) => res.json())
+      .then((data) => {
         if (data && data.stats) {
-          // Use failedTests or criticalFailures as the badge number
           setFailureCount(data.stats.failedTests || 0);
         }
       })
       .catch(() => {});
-  }, [isAuthenticated, currentPage]); // Re-fetch when page changes to keep it fresh
+  }, [isAuthenticated, currentPage]);
 
   if (!isAuthenticated) {
     return <LoginPage onLoginSuccess={() => setIsAuthenticated(true)} />;
@@ -80,12 +79,14 @@ export function App() {
         const found = data.scenarios?.find((s: any) => s.id === scId);
         if (found) setScenarioOverride(found);
       }
-    } catch { /* ignore */ }
+    } catch {
+      /* ignore */
+    }
     setCurrentPage('runs');
   };
 
   return (
-    <div className="flex h-screen w-full overflow-hidden bg-[#0B0F17] text-slate-200 font-sans">
+    <div className="flex h-screen w-full overflow-hidden bg-[#070A12] text-[#F5F7FF] font-sans antialiased ai-atmosphere-bg">
       {/* Left Sidebar */}
       <Sidebar
         currentPage={currentPage}
@@ -94,7 +95,7 @@ export function App() {
       />
 
       {/* Main Right Content Area */}
-      <div className="flex-1 flex flex-col h-screen overflow-hidden">
+      <div className="flex-1 flex flex-col h-screen overflow-hidden min-w-0">
         {/* Topbar */}
         <Topbar
           selectedAgentId={selectedAgentId}
@@ -105,70 +106,72 @@ export function App() {
         />
 
         {/* Scrollable Page Body */}
-        <main className="flex-1 overflow-y-auto p-6">
-          {currentPage === 'overview' && (
-            <OverviewPage
-              onNavigate={setCurrentPage}
-              onSelectRun={handleSelectRun}
-            />
-          )}
+        <main className="flex-1 overflow-y-auto px-6 py-6 md:px-8 md:py-7">
+          <div className="max-w-6xl mx-auto">
+            {currentPage === 'overview' && (
+              <OverviewPage
+                onNavigate={setCurrentPage}
+                onSelectRun={handleSelectRun}
+              />
+            )}
 
-          {currentPage === 'repositories' && (
-            <GitHubReposPage
-              onNavigate={setCurrentPage}
-              onSelectProject={(projId) => {
-                setSelectedAgentId(projId);
-              }}
-            />
-          )}
+            {currentPage === 'repositories' && (
+              <GitHubReposPage
+                onNavigate={setCurrentPage}
+                onSelectProject={(projId) => {
+                  setSelectedAgentId(projId);
+                }}
+              />
+            )}
 
-          {currentPage === 'scenarios' && (
-            <TestScenariosPage
-              onNavigate={setCurrentPage}
-              onLaunchScenarioInSandbox={handleLaunchScenario}
-              selectedAgentId={selectedAgentId}
-            />
-          )}
+            {currentPage === 'scenarios' && (
+              <TestScenariosPage
+                onNavigate={setCurrentPage}
+                onLaunchScenarioInSandbox={handleLaunchScenario}
+                selectedAgentId={selectedAgentId}
+              />
+            )}
 
-          {currentPage === 'runs' && (
-            <TestRunPage
-              currentRunId={currentRunId}
-              scenarioOverride={scenarioOverride}
-              selectedAgentId={selectedAgentId}
-            />
-          )}
+            {currentPage === 'runs' && (
+              <TestRunPage
+                currentRunId={currentRunId}
+                scenarioOverride={scenarioOverride}
+                selectedAgentId={selectedAgentId}
+              />
+            )}
 
-          {currentPage === 'agents' && (
-            <AgentsPage
-              onNavigate={setCurrentPage}
-              selectedAgentId={selectedAgentId}
-              onSelectAgent={setSelectedAgentId}
-            />
-          )}
+            {currentPage === 'agents' && (
+              <AgentsPage
+                onNavigate={setCurrentPage}
+                selectedAgentId={selectedAgentId}
+                onSelectAgent={setSelectedAgentId}
+              />
+            )}
 
-          {currentPage === 'failures' && (
-            <FailureAnalysisPage
-              onNavigate={setCurrentPage}
-              onOpenTestRun={handleSelectScenarioById}
-            />
-          )}
+            {currentPage === 'failures' && (
+              <FailureAnalysisPage
+                onNavigate={setCurrentPage}
+                onOpenTestRun={handleSelectScenarioById}
+              />
+            )}
 
-          {currentPage === 'reliability' && (
-            <ReliabilityPage onNavigate={setCurrentPage} />
-          )}
+            {currentPage === 'reliability' && (
+              <ReliabilityPage onNavigate={setCurrentPage} />
+            )}
 
-          {currentPage === 'regression' && (
-            <RegressionPage
-              onNavigate={setCurrentPage}
-              onSelectScenario={handleSelectScenarioById}
-            />
-          )}
+            {currentPage === 'regression' && (
+              <RegressionPage
+                onNavigate={setCurrentPage}
+                onSelectScenario={handleSelectScenarioById}
+              />
+            )}
 
-          {currentPage === 'reports' && (
-            <ReportsPage onNavigate={setCurrentPage} />
-          )}
+            {currentPage === 'reports' && (
+              <ReportsPage onNavigate={setCurrentPage} />
+            )}
 
-          {currentPage === 'settings' && <SettingsPage />}
+            {currentPage === 'settings' && <SettingsPage />}
+          </div>
         </main>
       </div>
 
