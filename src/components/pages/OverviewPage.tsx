@@ -17,6 +17,7 @@ import { NavPage } from '../layout/Sidebar';
 interface OverviewPageProps {
   onNavigate: (page: NavPage) => void;
   onSelectRun: (runId: string) => void;
+  onSelectProject?: (projectId: string) => void;
 }
 
 interface DashboardStats {
@@ -41,7 +42,7 @@ interface ConnectedRepo {
   crux?: any;
 }
 
-export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate, onSelectRun: _onSelectRun }) => {
+export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate, onSelectRun: _onSelectRun, onSelectProject }) => {
   const [_stats, setStats] = useState<DashboardStats>({
     totalAgents: 0,
     totalTestRuns: 0,
@@ -97,7 +98,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate, onSelect
           if (mounted && Array.isArray(agData.agents)) {
             setConnectedRepos(
               agData.agents.map((ag: any) => ({
-                id: ag.id,
+                id: ag.id || ag._id || ag.agentId,
                 name: ag.name,
                 fullName: ag.fullName || ag.name,
                 branch: ag.branch || 'main',
@@ -143,7 +144,12 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate, onSelect
             <span>Connect Repository</span>
           </button>
           <button
-            onClick={() => onNavigate('scenarios')}
+            onClick={() => {
+              if (connectedRepos.length > 0 && onSelectProject) {
+                onSelectProject(connectedRepos[0].id);
+              }
+              onNavigate('scenarios');
+            }}
             className="btn-ai-primary inline-flex items-center gap-1.5"
           >
             <Sparkles className="h-3.5 w-3.5" />
@@ -249,7 +255,12 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate, onSelect
                       <td className="py-3 px-4 text-right">
                         <div className="flex items-center justify-end gap-2">
                           <button
-                            onClick={() => onNavigate('scenarios')}
+                            onClick={() => {
+                              if (onSelectProject) {
+                                onSelectProject(repo.id);
+                              }
+                              onNavigate('scenarios');
+                            }}
                             className="px-2.5 py-1 rounded-md bg-[rgba(139,92,246,0.10)] hover:bg-[rgba(139,92,246,0.20)] text-[#8B5CF6] text-[11px] font-medium border border-[rgba(139,92,246,0.25)] transition-colors inline-flex items-center gap-1"
                           >
                             <Sparkles className="h-3 w-3" />

@@ -3,6 +3,7 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { OAuth2Client } from 'google-auth-library';
 import { User, Organization } from '../models/schema.js';
+import { GitHubService } from '../services/githubService.js';
 
 // Get secrets from environment or use defaults for development
 const JWT_SECRET = process.env.JWT_SECRET || 'fallback_development_jwt_secret_123!';
@@ -204,6 +205,82 @@ export class AuthController {
     } catch (error) {
       console.error('[Auth] Google login error:', error);
       res.status(401).json({ error: 'Google authentication failed' });
+    }
+  }
+
+  /**
+   * Handle Login / Registration via GitHub OAuth Code
+   */
+  static async githubLogin(req, res) {
+    try {
+      const { code } = req.body || {};
+      if (!code) {
+        return res.status(400).json({ error: 'GitHub authorization code is required' });
+      }
+
+      const token = await GitHubService.exchangeOAuthCode(code);
+      const validation = await GitHubService.validateToken(token);
+
+      if (!validation.valid || !validation.user) {
+        return res.status(401).json({ error: validation.error || 'Failed to authenticate with GitHub' });
+      }
+
+      const ghUser = validation.user;
+      const email = (ghUser.email || `${ghUser.username}@users.noreply.github.com`).toLowerCase().trim();
+      const name = ghUser.name || ghUser.username;
+
+      // Find user by email or by githubUsername
+      let user = await User.findOne({
+        $or: [
+          { email },
+          { githubUsername: ghUser.username },
+        ],
+      });
+
+      if (!user) {
+        const org = (await Organization.findOne({ slug: 'sss-default' })) ||
+                    (await Organization.create({ name: 'SSS Default', slug: 'sss-default' }));
+
+        const salt = await bcrypt.genSalt(10);
+        const randomPassword = Math.random().toString(36).slice(-10) + Math.random().toString(36).slice(-10);
+        const passwordHash = await bcrypt.hash(randomPassword, salt);
+
+        user = await User.create({
+          name,
+          email,
+          passwordHash,
+          role: 'member',
+          organizationId: org._id,
+          githubToken: token,
+          githubUsername: ghUser.username,
+          githubAvatar: ghUser.avatarUrl,
+          githubConnectedAt: new Date(),
+        });
+      } else {
+        user.githubToken = token;
+        user.githubUsername = ghUser.username;
+        user.githubAvatar = ghUser.avatarUrl;
+        user.githubConnectedAt = new Date();
+        await user.save();
+      }
+
+      // Generate app session JWT
+      const appToken = jwt.sign({ userId: user._id, role: user.role }, JWT_SECRET, { expiresIn: '7d' });
+
+      return res.json({
+        token: appToken,
+        user: {
+          id: user._id.toString(),
+          name: user.name,
+          email: user.email,
+          role: user.role,
+          githubUsername: user.githubUsername,
+          githubAvatar: user.githubAvatar,
+        },
+      });
+    } catch (err) {
+      console.error('[AuthController.githubLogin]', err);
+      return res.status(500).json({ error: err.message || 'GitHub login failed' });
     }
   }
 }

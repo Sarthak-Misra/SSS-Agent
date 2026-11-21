@@ -35,6 +35,23 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
   });
 
   useEffect(() => {
+    // Check if returning from GitHub OAuth callback
+    const searchParams = new URLSearchParams(window.location.search);
+    const code = searchParams.get('code');
+    if (code) {
+      setIsLoading(true);
+      setError('');
+      authService.githubLogin(code)
+        .then(() => {
+          window.history.replaceState(null, '', '/');
+          onLoginSuccess();
+        })
+        .catch((err: any) => {
+          setError(err.message || 'Failed to log in with GitHub.');
+          setIsLoading(false);
+        });
+    }
+
     // Subtle fade/slide in animation on mount
     setIsAnimatingIn(true);
     
@@ -129,12 +146,12 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
     setError('');
     setIsLoading(true);
     try {
-      const res = await apiFetch('/api/github/oauth-url');
+      const res = await apiFetch('/api/auth/github-url');
       const data = await res.json();
       if (res.ok && data.url) {
         window.location.href = data.url;
       } else {
-        setError(data.message || 'GitHub OAuth login is not configured on this server.');
+        setError(data.message || data.error || 'GitHub OAuth login is not configured on this server.');
         setIsLoading(false);
       }
     } catch (err: any) {
@@ -229,7 +246,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
               </p>
             </div>
 
-            <form onSubmit={handleSubmit} className="space-y-5" noValidate>
+            <form onSubmit={handleSubmit} className="space-y-5" noValidate autoComplete="off">
               {/* Name Input (Sign Up Only) */}
               {isSignUp && (
                 <div className="space-y-1.5 animate-in fade-in slide-in-from-top-1">
@@ -244,7 +261,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                       id="name"
                       name="name"
                       type="text"
-                      autoComplete="name"
+                      autoComplete="off"
                       required
                       value={name}
                       onChange={(e) => setName(e.target.value)}
@@ -268,7 +285,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                     id="email"
                     name="email"
                     type="email"
-                    autoComplete="email"
+                    autoComplete="off"
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
@@ -291,7 +308,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                     id="password"
                     name="password"
                     type={showPassword ? 'text' : 'password'}
-                    autoComplete="current-password"
+                    autoComplete="new-password"
                     required
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}

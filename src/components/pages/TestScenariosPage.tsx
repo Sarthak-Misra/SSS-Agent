@@ -60,7 +60,6 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
   selectedAgentId,
 }) => {
   const [scenarios, setScenarios] = useState<TestScenario[]>([]);
-  const [generatorMode, setGeneratorMode] = useState<string>('manual');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [selectedRisk, setSelectedRisk] = useState<string>('All');
@@ -89,6 +88,34 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [regeneratingId, setRegeneratingId] = useState<string | null>(null);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
+
+  // ─── Connected Agents & Repository Specs ────────────────────────────────────
+  const [agents, setAgents] = useState<any[]>([]);
+  const [activeAgentId, setActiveAgentId] = useState<string>(selectedAgentId || '');
+
+  React.useEffect(() => {
+    let mounted = true;
+    apiFetch('/api/agents')
+      .then(res => res.json())
+      .then(data => {
+        if (mounted && Array.isArray(data.agents)) {
+          setAgents(data.agents);
+          if (data.agents.length > 0 && !activeAgentId) {
+            setActiveAgentId(selectedAgentId || data.agents[0].id);
+          }
+        }
+      })
+      .catch(() => {});
+    return () => { mounted = false; };
+  }, []);
+
+  React.useEffect(() => {
+    if (selectedAgentId) {
+      setActiveAgentId(selectedAgentId);
+    }
+  }, [selectedAgentId]);
+
+  const selectedAgent = agents.find(a => a.id === activeAgentId) || (agents.length > 0 ? agents[0] : null);
 
   // Fetch persisted scenarios from backend/MongoDB on mount
   React.useEffect(() => {
@@ -411,7 +438,7 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          agentId: agentData.name,
+          agentId: selectedAgent?.id || selectedAgent?._id || activeAgentId || agentData.name,
           agentDescription: agentData.description,
           agentType: agentData.domain,
           requirements: `${agentData.goal || ''} ${agentData.systemPrompt || ''}`,
@@ -459,6 +486,14 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
       );
 
       setScenarios(prev => [...uniqueNew, ...prev]);
+
+      setActionMessage(`✨ Successfully generated ${uniqueNew.length} test scenarios using Gemini AI for ${activeRepoTag}!`);
+      setTimeout(() => {
+        const el = document.getElementById('active-test-cases-section');
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      }, 150);
 
       setGenerationSummary({
         total: data.total ?? uniqueNew.length,
@@ -524,14 +559,28 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
       <ScenarioGeneratorForm
         onGenerate={handleGenerateScenarios}
         isGenerating={isGenerating}
+        selectedAgent={selectedAgent}
+        agents={agents}
+        onSelectAgent={setActiveAgentId}
         onLoadFromRegistry={handleLoadFromRegistry}
         currentRepoTag={currentRepoTag}
         onNewRepoAdded={handleArchiveAndSwitchRepo}
-        onModeChange={setGeneratorMode}
       />
 
-      {generatorMode !== 'onboard' && (
-        <div className="space-y-6">
+      <div className="space-y-6">
+          {/* Action Success Alert */}
+          {actionMessage && (
+            <div className="flex items-center justify-between gap-2 bg-[#00D4FF]/10 border border-[#00D4FF]/30 text-[#00D4FF] p-3 rounded-lg text-xs animate-in fade-in">
+              <div className="flex items-center gap-2">
+                <Sparkles className="h-4 w-4 text-[#00D4FF] flex-shrink-0" />
+                <span>{actionMessage}</span>
+              </div>
+              <button onClick={() => setActionMessage(null)} className="text-[#94A3B8] hover:text-[#F5F7FF]">
+                <XCircle className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+
           {/* Archive Success Alert */}
           {archiveSuccessMessage && (
             <div className="flex items-center justify-between gap-2 bg-[#34D399]/10 border border-[#34D399]/30 text-[#34D399] p-3 rounded-lg text-xs">
@@ -546,7 +595,7 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
           )}
 
           {/* ── View Tab Switcher: Active vs History ── */}
-          <div className="flex items-center justify-between border-b border-[#202B40] pb-3">
+          <div id="active-test-cases-section" className="flex items-center justify-between border-b border-[#202B40] pb-3 scroll-mt-6">
             <div className="flex items-center gap-2">
               <button
                 onClick={() => setViewTab('active')}
@@ -1351,7 +1400,6 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
             </Modal>
           )}
         </div>
-      )}
     </div>
   );
 };

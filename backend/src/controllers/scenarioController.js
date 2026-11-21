@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import { defaultGeminiService } from '../services/geminiService.js';
 import { Agent, TestScenario } from '../models/schema.js';
 import { isDatabaseConnected } from '../config/db.js';
@@ -41,7 +42,18 @@ export const ScenarioController = {
 
       let effectiveAgentDoc = null;
       if (agentId) {
-        effectiveAgentDoc = await Agent.findById(agentId).lean();
+        if (mongoose.Types.ObjectId.isValid(agentId)) {
+          effectiveAgentDoc = await Agent.findById(agentId).lean();
+        }
+        if (!effectiveAgentDoc) {
+          effectiveAgentDoc = await Agent.findOne({
+            $or: [
+              { name: agentId },
+              { fullName: agentId },
+              { repoName: agentId },
+            ],
+          }).lean();
+        }
       }
 
       const effectiveAgentData = agentData || agentSpec || effectiveAgentDoc || {
@@ -365,7 +377,14 @@ export const ScenarioController = {
 
       let agentDoc = null;
       if (existing.agentId) {
-        agentDoc = await Agent.findById(existing.agentId).lean();
+        if (mongoose.Types.ObjectId.isValid(existing.agentId)) {
+          agentDoc = await Agent.findById(existing.agentId).lean();
+        }
+        if (!agentDoc) {
+          agentDoc = await Agent.findOne({
+            $or: [{ name: existing.agentId }, { fullName: existing.agentId }],
+          }).lean();
+        }
       }
 
       const result = await defaultGeminiService.generateScenarios({

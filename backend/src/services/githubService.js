@@ -66,6 +66,18 @@ export class GitHubService {
       const userData = await resp.json();
       const scopes = resp.headers.get('x-oauth-scopes') || '';
 
+      let email = userData.email;
+      if (!email && token) {
+        try {
+          const emailResp = await this._request('/user/emails', token);
+          if (emailResp.ok) {
+            const emails = await emailResp.json();
+            const primary = emails.find(e => e.primary && e.verified) || emails.find(e => e.verified) || emails[0];
+            if (primary) email = primary.email;
+          }
+        } catch { /* proceed without private email */ }
+      }
+
       return {
         valid: true,
         user: {
@@ -73,7 +85,7 @@ export class GitHubService {
           name: userData.name || userData.login,
           avatarUrl: userData.avatar_url,
           profileUrl: userData.html_url,
-          email: userData.email,
+          email: email || `${userData.login}@users.noreply.github.com`,
           scopes: scopes.split(',').map(s => s.trim()).filter(Boolean),
         },
       };
@@ -90,7 +102,7 @@ export class GitHubService {
     if (!clientId) return null;
     const redirectUri = process.env.GITHUB_REDIRECT_URI || `${process.env.FRONTEND_URL || 'http://localhost:5173'}/`;
     const scope = 'repo,read:user';
-    return `https://github.com/login/oauth/authorize?client_id=${clientId}&redirect_uri=${encodeURIComponent(redirectUri)}&scope=${scope}&state=${state}`;
+    return `https://github.com/login/oauth/authorize?client_id=${clientId}&redirect_uri=${encodeURIComponent(redirectUri)}&scope=${scope}&state=${state}&prompt=select_account`;
   }
 
   /**

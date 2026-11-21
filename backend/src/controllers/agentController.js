@@ -425,7 +425,10 @@ export const AgentController = {
     }
 
     try {
-      let agents = await Agent.find({ userId: req.user.userId }).sort({ createdAt: -1 }).lean();
+      const userFilter = req.user?.userId
+        ? { $or: [{ userId: req.user.userId }, { userId: null }, { userId: { $exists: false } }] }
+        : {};
+      let agents = await Agent.find(userFilter).sort({ createdAt: -1 }).lean();
 
       const result = [];
       const seenIds = new Set();

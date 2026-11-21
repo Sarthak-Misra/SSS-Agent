@@ -21,7 +21,12 @@ export function App() {
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => authService.isAuthenticated());
 
   // Navigation and state
-  const [currentPage, setCurrentPage] = useState<NavPage>('overview');
+  const [currentPage, setCurrentPage] = useState<NavPage>(() => {
+    const searchParams = new URLSearchParams(window.location.search);
+    if (searchParams.get('code')) return 'repositories';
+    const saved = localStorage.getItem('sss_current_page') as NavPage;
+    return saved || 'overview';
+  });
   const [selectedAgentId, setSelectedAgentId] = useState<string>('');
   const [selectedVersion, setSelectedVersion] = useState<string>('v1.0');
   const [currentRunId, setCurrentRunId] = useState<string>('');
@@ -29,17 +34,24 @@ export function App() {
   const [scenarioOverride, setScenarioOverride] = useState<TestScenario | null>(null);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState<boolean>(false);
 
+  useEffect(() => {
+    localStorage.setItem('sss_current_page', currentPage);
+  }, [currentPage]);
+
   // Handle browser URL based routing for /login and OAuth callbacks
   React.useEffect(() => {
     const searchParams = new URLSearchParams(window.location.search);
-    if (searchParams.get('code')) {
-      setCurrentPage('repositories');
-    }
-
-    if (!isAuthenticated && window.location.pathname !== '/login') {
-      window.history.replaceState(null, '', '/login');
-    } else if (isAuthenticated && window.location.pathname !== '/') {
-      window.history.replaceState(null, '', '/' + window.location.search);
+    if (!isAuthenticated) {
+      if (window.location.pathname !== '/login') {
+        window.history.replaceState(null, '', '/login' + window.location.search);
+      }
+    } else {
+      if (searchParams.get('code')) {
+        setCurrentPage('repositories');
+      }
+      if (window.location.pathname !== '/') {
+        window.history.replaceState(null, '', '/' + window.location.search);
+      }
     }
   }, [isAuthenticated]);
 
@@ -112,6 +124,7 @@ export function App() {
               <OverviewPage
                 onNavigate={setCurrentPage}
                 onSelectRun={handleSelectRun}
+                onSelectProject={(projId) => setSelectedAgentId(projId)}
               />
             )}
 

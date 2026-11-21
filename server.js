@@ -13,6 +13,7 @@ import { TestRunController } from './backend/src/controllers/testRunController.j
 import { ScenarioController } from './backend/src/controllers/scenarioController.js';
 import { AgentController } from './backend/src/controllers/agentController.js';
 import { AuthController } from './backend/src/controllers/authController.js';
+import { GitHubController } from './backend/src/controllers/githubController.js';
 import { connectDB } from './backend/src/config/db.js';
 import { initDatabase } from './backend/src/config/initDatabase.js';
 import authRoutes from './backend/src/routes/authRoutes.js';

@@ -2,19 +2,19 @@ import React from 'react';
 import { LucideIcon, Sparkles } from 'lucide-react';
 
 interface EmptyStateProps {
-  icon: LucideIcon;
+  icon: LucideIcon | React.ComponentType<{ className?: string }>;
   title: string;
   description: string;
   action?: {
     label: string;
     onClick: () => void;
-    icon?: LucideIcon;
+    icon?: LucideIcon | React.ComponentType<{ className?: string }>;
     variant?: 'primary' | 'secondary' | 'ai';
   };
   secondaryAction?: {
     label: string;
     onClick: () => void;
-    icon?: LucideIcon;
+    icon?: LucideIcon | React.ComponentType<{ className?: string }>;
   };
   className?: string;
 }

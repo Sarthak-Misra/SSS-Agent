@@ -82,6 +82,22 @@ class AuthService {
     return data;
   }
 
+  async githubLogin(code: string): Promise<AuthResponse> {
+    const res = await apiFetch('/api/auth/github', {
+      method: 'POST',
+      body: JSON.stringify({ code }),
+    });
+
+    if (!res.ok) {
+      const errorData = await res.json().catch(() => ({}));
+      throw new Error(errorData.error || errorData.message || 'GitHub authentication failed');
+    }
+
+    const data = await res.json();
+    this.setSession(data.token, data.user);
+    return data;
+  }
+
   logout(): void {
     localStorage.removeItem(this.TOKEN_KEY);
     localStorage.removeItem(this.USER_KEY);

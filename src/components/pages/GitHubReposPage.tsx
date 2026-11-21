@@ -11,6 +11,7 @@ import {
   Sparkles,
   FolderGit2,
   Plus,
+  PlayCircle,
 } from 'lucide-react';
 import { apiFetch } from '../../api/client';
 import { NavPage } from '../layout/Sidebar';
@@ -155,18 +156,19 @@ export const GitHubReposPage: React.FC<GitHubReposPageProps> = ({
 
     const params = new URLSearchParams(window.location.search);
     const code = params.get('code');
+    const state = params.get('state');
     if (code) {
-      handleOAuthCodeExchange(code);
+      handleOAuthCodeExchange(code, state);
     }
   }, []);
 
-  const handleOAuthCodeExchange = async (code: string) => {
+  const handleOAuthCodeExchange = async (code: string, state?: string | null) => {
     setIsConnecting(true);
     setConnectError(null);
     try {
       const res = await apiFetch('/api/github/oauth-callback', {
         method: 'POST',
-        body: JSON.stringify({ code }),
+        body: JSON.stringify({ code, state }),
       });
       const data = await res.json();
       if (res.ok && data.connected) {
@@ -437,6 +439,8 @@ export const GitHubReposPage: React.FC<GitHubReposPageProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           repoId: selectedRepo.id,
+          owner: selectedRepo.owner,
+          repo: selectedRepo.name,
           fullName: selectedRepo.fullName,
           repoUrl: selectedRepo.htmlUrl,
           branch: selectedBranch,
@@ -452,10 +456,12 @@ export const GitHubReposPage: React.FC<GitHubReposPageProps> = ({
         throw new Error(data.error || 'Failed to import repository.');
       }
 
-      setImportSuccess(`Repository "${data.agent?.name || selectedRepo.fullName}" connected successfully!`);
+      const connectedName = data.agent?.name || data.project?.name || selectedRepo.fullName;
+      setImportSuccess(`Repository "${connectedName}" connected successfully!`);
       await loadImportedProjects();
-      if (data.agent?.id) {
-        onSelectProject(data.agent.id);
+      const newAgentId = data.agent?._id || data.agent?.id || data.project?._id || data.project?.id;
+      if (newAgentId) {
+        onSelectProject(newAgentId);
       }
     } catch (err: any) {
       setImportError(err.message || 'Error occurred while connecting repository.');
@@ -521,13 +527,13 @@ export const GitHubReposPage: React.FC<GitHubReposPageProps> = ({
             </div>
             <p className="text-[11px] text-[#94A3B8] mt-0.5">
               {isConnected && githubUser
-                ? `Authorized as @${githubUser.login}. Repositories are synced automatically.`
+                ? `Authorized as @${githubUser.login || githubUser.username}. Repositories are synced automatically.`
                 : 'Authorize SSS Agent to browse and import repositories.'}
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5 self-start sm:self-auto">
+        <div className="flex items-center gap-2.5 self-start sm:self-auto flex-wrap">
           {isConnected ? (
             <div className="flex items-center gap-2">
               <button
@@ -540,6 +546,16 @@ export const GitHubReposPage: React.FC<GitHubReposPageProps> = ({
                 <span className="hidden sm:inline">Refresh</span>
               </button>
               <button
+                onClick={async () => {
+                  await handleDisconnect();
+                  handleLoginWithGitHub();
+                }}
+                className="px-2.5 py-1.5 rounded-lg bg-[#111827] hover:bg-[#151D30] border border-[#202B40] text-slate-300 hover:text-white text-xs font-medium transition-colors"
+                title="Switch to a different GitHub account"
+              >
+                Switch Account
+              </button>
+              <button
                 onClick={handleDisconnect}
                 className="px-2.5 py-1.5 rounded-lg bg-[rgba(251,77,106,0.10)] hover:bg-[rgba(251,77,106,0.20)] border border-[rgba(251,77,106,0.25)] text-[#FB4D6A] text-xs font-medium transition-colors"
               >
@@ -547,18 +563,29 @@ export const GitHubReposPage: React.FC<GitHubReposPageProps> = ({
               </button>
             </div>
           ) : (
-            <button
-              onClick={handleLoginWithGitHub}
-              disabled={isConnecting}
-              className="btn-primary inline-flex items-center gap-2"
-            >
-              {isConnecting ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <GithubIcon className="w-3.5 h-3.5" />
-              )}
-              <span>Connect GitHub</span>
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={handleLoginWithGitHub}
+                disabled={isConnecting}
+                className="btn-primary inline-flex items-center gap-2"
+                title="Connect with GitHub OAuth (select any account)"
+              >
+                {isConnecting ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <GithubIcon className="w-3.5 h-3.5" />
+                )}
+                <span>Connect GitHub</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsConnectModalOpen(true)}
+                className="btn-secondary py-1.5 px-3 text-xs"
+                title="Connect directly using a GitHub Personal Access Token"
+              >
+                Use Token (PAT)
+              </button>
+            </div>
           )}
         </div>
       </div>
@@ -923,6 +950,69 @@ export const GitHubReposPage: React.FC<GitHubReposPageProps> = ({
                 </div>
               </div>
             )}
+          </div>
+        )}
+
+        {/* Connected Repositories in Workspace Section */}
+        {importedProjects.length > 0 && !isConfiguring && (
+          <div className="space-y-3 pt-4 border-t border-[#202B40]/60">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-[#F5F7FF] flex items-center gap-2">
+                <FolderGit2 className="w-4 h-4 text-[#00D4FF]" />
+                <span>Connected Repositories in Workspace</span>
+                <span className="text-xs font-normal text-[#64748B]">({importedProjects.length})</span>
+              </h2>
+            </div>
+
+            <div className="rounded-xl border border-[#202B40] bg-[#0C111C] divide-y divide-[#202B40] overflow-hidden shadow-sm">
+              {importedProjects.map((proj) => (
+                <div
+                  key={proj.id}
+                  className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[#101827] transition-colors"
+                >
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex items-center gap-2.5">
+                      <span className="font-semibold text-xs text-[#F5F7FF] truncate">
+                        {proj.fullName}
+                      </span>
+                      <StatusBadge status="Connected" size="xs" />
+                    </div>
+                    <div className="text-[11px] text-[#94A3B8] flex items-center gap-3 flex-wrap">
+                      <span>Branch: <strong className="text-slate-300 font-mono">{proj.branch}</strong></span>
+                      {proj.commitHash && (
+                        <span className="font-mono text-[#64748B]">
+                          Commit: {proj.commitHash.substring(0, 7)}
+                        </span>
+                      )}
+                      <span>{proj.language}</span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 self-end sm:self-auto">
+                    <button
+                      onClick={() => {
+                        onSelectProject(proj.id);
+                        onNavigate('scenarios');
+                      }}
+                      className="btn-ai-primary py-1.5 px-3 text-xs inline-flex items-center gap-1.5"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>Generate Tests</span>
+                    </button>
+                    <button
+                      onClick={() => {
+                        onSelectProject(proj.id);
+                        onNavigate('runs');
+                      }}
+                      className="btn-secondary py-1.5 px-3 text-xs inline-flex items-center gap-1.5"
+                    >
+                      <PlayCircle className="w-3.5 h-3.5 text-[#00D4FF]" />
+                      <span>Runs</span>
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
         )}
       </div>
