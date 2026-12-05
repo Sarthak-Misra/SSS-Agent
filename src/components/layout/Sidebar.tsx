@@ -11,6 +11,10 @@ import {
   Settings,
   ShieldCheck,
   GitFork,
+  Award,
+  Brain,
+  Trophy,
+  Zap,
 } from 'lucide-react';
 
 export type NavPage =
@@ -18,6 +22,13 @@ export type NavPage =
   | 'repositories'
   | 'scenarios'
   | 'runs'
+  | 'evaluations'
+  | 'security'
+  | 'adaptive'
+  | 'benchmarks'
+  | 'monitoring'
+  | 'certifications'
+  | 'continuous'
   | 'agents'
   | 'failures'
   | 'reliability'
@@ -63,6 +74,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
       items: [
         { id: 'scenarios', label: 'Test Scenarios', icon: ShieldAlert },
         { id: 'runs', label: 'Test Runs', icon: PlayCircle },
+        { id: 'evaluations', label: 'Reliability Evaluations', icon: Award },
+        { id: 'security', label: 'Adversarial Security', icon: ShieldAlert },
+        { id: 'adaptive', label: 'Adaptive Intelligence', icon: Brain },
+        { id: 'benchmarks', label: 'Benchmarking', icon: Trophy },
+        { id: 'continuous', label: 'Continuous Evaluation', icon: Zap },
+        { id: 'monitoring', label: 'Continuous Monitoring', icon: Activity },
+        { id: 'certifications', label: 'Certification & Ecosystem', icon: Award },
       ],
     },
     {

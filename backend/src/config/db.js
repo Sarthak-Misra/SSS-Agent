@@ -26,6 +26,10 @@ export async function connectDB() {
   try {
     const conn = await mongoose.connect(uri, {
       serverSelectionTimeoutMS: 8000,
+      maxPoolSize: 25,
+      minPoolSize: 5,
+      maxIdleTimeMS: 30000,
+      socketTimeoutMS: 45000,
     });
     isConnected = true;
     isConnecting = false;
@@ -43,10 +47,32 @@ export async function connectDB() {
 
     return true;
   } catch (err) {
-    console.error(`[MongoDB] Could not connect to MongoDB Atlas: ${err.message}`);
-    isConnected = false;
-    isConnecting = false;
-    return false;
+    console.warn(`[MongoDB] Primary connection to Atlas failed (${err.message}). Attempting local fallback...`);
+    try {
+      const fallbackConn = await mongoose.connect('mongodb://127.0.0.1:27017/sss_agent_local', {
+        serverSelectionTimeoutMS: 3000,
+      });
+      isConnected = true;
+      isConnecting = false;
+      console.log(`[MongoDB] Connected successfully to local fallback database: ${fallbackConn.connection.host}`);
+
+      mongoose.connection.on('error', (e) => {
+        console.error('[MongoDB] Local database error:', e.message);
+        isConnected = false;
+      });
+
+      mongoose.connection.on('disconnected', () => {
+        console.warn('[MongoDB] Disconnected from local database');
+        isConnected = false;
+      });
+
+      return true;
+    } catch (fallbackErr) {
+      console.error(`[MongoDB] Both Atlas and local database failed: ${fallbackErr.message}`);
+      isConnected = false;
+      isConnecting = false;
+      return false;
+    }
   }
 }
 

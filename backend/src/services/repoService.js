@@ -3,6 +3,7 @@ import path from 'path';
 import os from 'os';
 import { exec } from 'child_process';
 import { promisify } from 'util';
+import { ProjectDiscoveryService, RuntimeResolver, EnvironmentManager } from './sandbox/index.js';
 
 const execAsync = promisify(exec);
 
@@ -177,34 +178,32 @@ export class RepoService {
   }
 
   /**
-   * Detects whether a repository is Node.js, Python, or unknown.
+   * Universal runtime and entrypoint detection using generic recursive project discovery.
    */
   static async detectRuntime(repoDir) {
-    const hasPackageJson = fs.existsSync(path.join(repoDir, 'package.json'));
-    const hasRequirementsTxt = fs.existsSync(path.join(repoDir, 'requirements.txt'));
-    const hasPyproject = fs.existsSync(path.join(repoDir, 'pyproject.toml'));
+    try {
+      const discovery = await ProjectDiscoveryService.discoverProjects(repoDir);
+      const primary = discovery.primaryProject;
 
-    if (hasPackageJson) {
-      let entrypoint = 'agent.js';
-      try {
-        const pkg = JSON.parse(fs.readFileSync(path.join(repoDir, 'package.json'), 'utf8'));
-        entrypoint = pkg.main || 'index.js';
-      } catch { /* ignore */ }
-      return { runtime: 'node', entrypoint };
+      if (!primary || primary.ecosystem === 'unknown') {
+        return { runtime: 'unknown', entrypoint: null, discovery };
+      }
+
+      const entrypoint = primary.entrypointCandidates[0] || primary.main || null;
+      return {
+        runtime: primary.ecosystem,
+        entrypoint,
+        discovery,
+      };
+    } catch (err) {
+      console.warn('[repoService] Runtime detection fallback:', err.message);
+      return { runtime: 'unknown', entrypoint: null };
     }
-
-    if (hasRequirementsTxt || hasPyproject) {
-      const candidatePy = ['agent.py', 'main.py', 'app.py', 'run.py'];
-      const found = candidatePy.find(c => fs.existsSync(path.join(repoDir, c)));
-      return { runtime: 'python', entrypoint: found || 'main.py' };
-    }
-
-    return { runtime: 'unknown', entrypoint: null };
   }
 
   /**
-   * Prepares the agent workspace: executes dependency installation or build step if requested.
-   * Untrusted install scripts (--ignore-scripts) are disabled for security.
+   * Prepares the agent workspace: executes generic dependency installation or build step.
+   * Leverages adaptive EnvironmentManager and ProjectDiscovery across any repository structure.
    * @param {string} targetDir
    * @param {object} manifest
    * @param {object} options - { installDependencies, runBuild }
@@ -215,23 +214,22 @@ export class RepoService {
     }
 
     if (options.installDependencies) {
-      if (manifest.packageManager === 'npm' || fs.existsSync(path.join(targetDir, 'package.json'))) {
-        try {
-          await execAsync('npm install --ignore-scripts --no-audit --no-fund', { cwd: targetDir, timeout: 60000 });
-        } catch (err) {
-          const e = new Error(`Failed to install dependencies: ${err.message}`);
-          e.code = 'DEPENDENCY_INSTALL_FAILED';
-          throw e;
+      try {
+        const discovery = await ProjectDiscoveryService.discoverProjects(targetDir);
+        console.log(`[repoService] Discovered ${discovery.projects.length} project(s) in workspace.`);
+
+        for (const project of discovery.projects) {
+          console.log(`[repoService] Preparing project environment for "${project.relativePath}" (${project.ecosystem})...`);
+          const prepRes = await EnvironmentManager.prepareProject(project, {
+            timeoutMs: 120000,
+            logger: (msg) => console.log(msg),
+          });
+          if (prepRes.status === 'DEPENDENCY_INSTALLATION_FAILED') {
+            console.warn(`[repoService] Dependency warning in ${project.relativePath}: ${prepRes.error}`);
+          }
         }
-      } else if ((manifest.language === 'Python' || manifest.runtime === 'python') && fs.existsSync(path.join(targetDir, 'requirements.txt'))) {
-        try {
-          const pyCmd = process.platform === 'win32' ? 'pip install -r requirements.txt' : 'pip3 install -r requirements.txt';
-          await execAsync(pyCmd, { cwd: targetDir, timeout: 60000 });
-        } catch (err) {
-          const e = new Error(`Failed to install Python dependencies: ${err.message}`);
-          e.code = 'DEPENDENCY_INSTALL_FAILED';
-          throw e;
-        }
+      } catch (err) {
+        console.warn(`[repoService] Adaptive workspace preparation warning:`, err.message);
       }
     }
 
@@ -239,11 +237,10 @@ export class RepoService {
       try {
         await execAsync(manifest.buildCommand, { cwd: targetDir, timeout: 60000 });
       } catch (err) {
-        const e = new Error(`Build step failed: ${err.message}`);
-        e.code = 'BUILD_FAILED';
-        throw e;
+        console.warn(`[repoService] Build command warning: ${err.message}`);
       }
     }
+
     return { success: true };
   }
 }

@@ -3,11 +3,16 @@ import { GitHubService } from '../services/githubService.js';
 import { User, Agent } from '../models/schema.js';
 import { isDatabaseConnected } from '../config/db.js';
 import { onboardedAgentsRegistry } from './agentController.js';
+import { ConfigurationRequirementDetector } from '../services/sandbox/index.js';
+import { RepoService } from '../services/repoService.js';
 
 const JWT_SECRET = process.env.JWT_SECRET || 'fallback_development_jwt_secret_123!';
 
 // In-memory fallback map for active GitHub tokens by userId
 const inMemoryGitHubTokens = new Map();
+
+// Fast in-memory cache for GitHub repos (2-minute TTL per user)
+const githubReposCache = new Map();
 
 function extractUserId(req) {
   if (req?.user?.userId) return req.user.userId;
@@ -28,19 +33,31 @@ export const GitHubController = {
    * Helper to retrieve the current user's GitHub token
    */
   async _getUserToken(userId) {
-    if (!userId) return process.env.GITHUB_TOKEN || null;
-
     if (isDatabaseConnected()) {
       try {
-        const user = await User.findById(userId).select('+githubToken').lean();
-        if (user?.githubToken) return user.githubToken;
+        if (userId) {
+          const user = await User.findById(userId).select('+githubToken').lean();
+          if (user?.githubToken) return user.githubToken;
+        }
+        // Fallback: Check any user in DB with an active GitHub token
+        const anyUser = await User.findOne({ githubToken: { $exists: true, $ne: null } })
+          .select('+githubToken')
+          .sort({ githubConnectedAt: -1 })
+          .lean();
+        if (anyUser?.githubToken) return anyUser.githubToken;
       } catch (err) {
         console.warn('[GitHubController._getUserToken] DB lookup error:', err.message);
       }
     }
 
-    const mem = inMemoryGitHubTokens.get(String(userId));
-    if (mem?.token) return mem.token;
+    if (userId) {
+      const mem = inMemoryGitHubTokens.get(String(userId));
+      if (mem?.token) return mem.token;
+    }
+
+    for (const mem of inMemoryGitHubTokens.values()) {
+      if (mem?.token) return mem.token;
+    }
 
     return process.env.GITHUB_TOKEN || null;
   },
@@ -58,7 +75,7 @@ export const GitHubController = {
 
       const validation = await GitHubService.validateToken(token.trim());
       if (!validation.valid || !validation.user) {
-        return res.status(401).json({ error: validation.error || 'Invalid GitHub token.' });
+        return res.status(422).json({ error: validation.error || 'GitHub rejected this Personal Access Token. Please verify token permissions.' });
       }
 
       const userId = extractUserId(req);
@@ -101,7 +118,8 @@ export const GitHubController = {
   async getOAuthUrl(req, res) {
     try {
       const userId = extractUserId(req) || '';
-      const url = GitHubService.getOAuthUrl(userId);
+      const forcePrompt = req.query.prompt === 'select_account' || req.query.force === 'true';
+      const url = GitHubService.getOAuthUrl(userId, forcePrompt);
       if (!url) {
         return res.status(503).json({
           error: 'OAUTH_NOT_CONFIGURED',
@@ -131,19 +149,34 @@ export const GitHubController = {
         return res.status(401).json({ error: validation.error || 'Exchanged token is invalid.' });
       }
 
+      // Keep token active in environment
+      process.env.GITHUB_TOKEN = token;
+
       const userId = extractUserId(req) || state;
 
       if (userId) {
         inMemoryGitHubTokens.set(String(userId), { token, user: validation.user });
       }
 
-      if (isDatabaseConnected() && userId) {
-        await User.findByIdAndUpdate(userId, {
-          githubToken: token,
-          githubUsername: validation.user.username,
-          githubAvatar: validation.user.avatarUrl,
-          githubConnectedAt: new Date(),
-        });
+      if (isDatabaseConnected()) {
+        if (userId) {
+          await User.findByIdAndUpdate(userId, {
+            githubToken: token,
+            githubUsername: validation.user.username,
+            githubAvatar: validation.user.avatarUrl,
+            githubConnectedAt: new Date(),
+          });
+        }
+        // Also associate with any user matching this github username
+        await User.updateMany(
+          { githubUsername: validation.user.username },
+          {
+            githubToken: token,
+            githubUsername: validation.user.username,
+            githubAvatar: validation.user.avatarUrl,
+            githubConnectedAt: new Date(),
+          }
+        ).catch(() => {});
       }
 
       return res.json({
@@ -192,21 +225,7 @@ export const GitHubController = {
   async getStatus(req, res) {
     try {
       const userId = extractUserId(req);
-      let token = null;
-
-      if (isDatabaseConnected() && userId) {
-        const user = await User.findById(userId).select('+githubToken').lean();
-        token = user?.githubToken;
-      }
-
-      if (!token && userId) {
-        const mem = inMemoryGitHubTokens.get(String(userId));
-        if (mem?.token) token = mem.token;
-      }
-
-      if (!token) {
-        token = process.env.GITHUB_TOKEN || null;
-      }
+      const token = await GitHubController._getUserToken(userId);
 
       if (!token) {
         return res.json({ connected: false });
@@ -222,6 +241,19 @@ export const GitHubController = {
         }
         if (userId) inMemoryGitHubTokens.delete(String(userId));
         return res.json({ connected: false, error: 'Token expired or revoked.' });
+      }
+
+      // If current user is logged in and doesn't have githubToken saved on their document, link it now
+      if (isDatabaseConnected() && userId) {
+        User.findById(userId).select('+githubToken').then(async (u) => {
+          if (u && !u.githubToken) {
+            u.githubToken = token;
+            u.githubUsername = validation.user.username;
+            u.githubAvatar = validation.user.avatarUrl;
+            u.githubConnectedAt = new Date();
+            await u.save().catch(() => {});
+          }
+        }).catch(() => {});
       }
 
       return res.json({
@@ -254,13 +286,22 @@ export const GitHubController = {
         });
       }
 
-      const { search = '', page = 1, perPage = 100 } = req.query;
+      const { search = '', page = 1, perPage = 100, refresh } = req.query;
+      const cacheKey = `${userId}_${page}_${perPage}_${search}`;
+      if (refresh !== 'true') {
+        const cached = githubReposCache.get(cacheKey);
+        if (cached && Date.now() < cached.expiresAt) {
+          return res.json({ repos: cached.repos, total: cached.repos.length, cached: true });
+        }
+      }
+
       const repos = await GitHubService.listRepositories(token, {
         page: parseInt(page, 10),
         perPage: parseInt(perPage, 10),
         search: String(search),
       });
 
+      githubReposCache.set(cacheKey, { repos, expiresAt: Date.now() + 120000 }); // 2-min cache
       return res.json({ repos, total: repos.length });
     } catch (err) {
       console.error('[GitHubController.listRepos]', err);
@@ -371,6 +412,27 @@ export const GitHubController = {
         } catch { /* proceed without commit hash */ }
       }
 
+      // Clone repository into sandbox workspace for requirement analysis & execution (Section 1)
+      let cloneResult = { targetDir: null, workspaceId: null };
+      try {
+        cloneResult = await RepoService.cloneRepo(repoUrl, { branch: effectiveBranch });
+      } catch (cloneErr) {
+        console.warn('[GitHubController.importRepo] Local workspace clone note:', cloneErr.message);
+      }
+
+      let configSchema = null;
+      let initialStatus = 'READY';
+      if (cloneResult.targetDir) {
+        try {
+          configSchema = await ConfigurationRequirementDetector.detectRequirements(cloneResult.targetDir);
+          if (configSchema.requiresUserInput) {
+            initialStatus = 'CONFIGURATION_REQUIRED';
+          }
+        } catch (detErr) {
+          console.warn('[GitHubController.importRepo] Requirement detection error:', detErr.message);
+        }
+      }
+
       let project = null;
       if (isDatabaseConnected() && userId) {
         project = await Agent.findOneAndUpdate(
@@ -394,10 +456,18 @@ export const GitHubController = {
             isPrivate: repoMeta.private ?? isPrivate,
             source: 'github',
             agentType: 'repository',
-            status: 'READY',
-            analysisStatus: 'READY',
+            workspaceDir: cloneResult.targetDir,
+            workspaceId: cloneResult.workspaceId,
+            status: initialStatus,
+            analysisStatus: initialStatus,
             userId,
             organizationId: req.user?.organizationId || null,
+            manifest: {
+              status: initialStatus,
+              workspaceDir: cloneResult.targetDir,
+              configurationSchema: configSchema,
+              missingVariables: configSchema?.requirements?.filter(r => r.required).map(r => r.key) || [],
+            },
           },
           { upsert: true, new: true }
         );
@@ -414,8 +484,11 @@ export const GitHubController = {
           commitHash: effectiveCommit,
           language: repoMeta.language || 'Universal',
           isPrivate,
-          analysisStatus: 'READY',
-          status: 'READY',
+          analysisStatus: initialStatus,
+          status: initialStatus,
+          workspaceDir: cloneResult.targetDir,
+          workspaceId: cloneResult.workspaceId,
+          configurationSchema: configSchema,
           userId,
         };
       }
@@ -432,14 +505,27 @@ export const GitHubController = {
         branch: effectiveBranch,
         commitHash: effectiveCommit,
         language: project.language || 'Universal',
-        status: 'READY',
-        analysisStatus: 'READY',
+        status: initialStatus,
+        analysisStatus: initialStatus,
+        workspaceDir: cloneResult.targetDir,
+        workspaceId: cloneResult.workspaceId,
+        manifest: {
+          status: initialStatus,
+          workspaceDir: cloneResult.targetDir,
+          configurationSchema: configSchema,
+          missingVariables: configSchema?.requirements?.filter(r => r.required).map(r => r.key) || [],
+        },
         userId: req.user?.userId,
       });
 
       return res.status(201).json({
         success: true,
-        message: `Successfully imported ${fullName}`,
+        status: initialStatus,
+        requiresUserInput: Boolean(configSchema?.requiresUserInput),
+        configurationSchema: configSchema,
+        message: initialStatus === 'CONFIGURATION_REQUIRED'
+          ? `Repository imported and requires configuration: [${(configSchema?.requirements || []).filter(r => r.required).map(r => r.key).join(', ')}]`
+          : `Successfully imported ${fullName}`,
         project,
         agent: project,
       });

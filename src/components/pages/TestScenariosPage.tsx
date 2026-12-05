@@ -26,6 +26,9 @@ import {
   Loader2,
   Sparkles,
   ShieldCheck,
+  Trash2,
+  Sliders,
+  Lock,
 } from 'lucide-react';
 import {
   TestScenario,
@@ -41,7 +44,9 @@ import { apiFetch } from '../../api/client';
 interface TestScenariosPageProps {
   onNavigate: (page: NavPage) => void;
   onLaunchScenarioInSandbox: (scenario: TestScenario) => void;
+  onSelectRun?: (runId: string) => void;
   selectedAgentId?: string;
+  onSelectAgent?: (agentId: string) => void;
 }
 
 /** Summary displayed after a successful generation run */
@@ -57,7 +62,9 @@ interface GenerationSummary {
 export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
   onNavigate,
   onLaunchScenarioInSandbox,
+  onSelectRun,
   selectedAgentId,
+  onSelectAgent: onSelectAgentProp,
 }) => {
   const [scenarios, setScenarios] = useState<TestScenario[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
@@ -87,39 +94,157 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
   const [editingScenario, setEditingScenario] = useState<TestScenario | null>(null);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [regeneratingId, setRegeneratingId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
 
   // ─── Connected Agents & Repository Specs ────────────────────────────────────
   const [agents, setAgents] = useState<any[]>([]);
   const [activeAgentId, setActiveAgentId] = useState<string>(selectedAgentId || '');
 
-  React.useEffect(() => {
-    let mounted = true;
-    apiFetch('/api/agents')
-      .then(res => res.json())
-      .then(data => {
-        if (mounted && Array.isArray(data.agents)) {
-          setAgents(data.agents);
-          if (data.agents.length > 0 && !activeAgentId) {
-            setActiveAgentId(selectedAgentId || data.agents[0].id);
+  const loadAgents = React.useCallback(async (preferId?: string) => {
+    try {
+      const res = await apiFetch('/api/agents');
+      const data = await res.json();
+      if (Array.isArray(data.agents)) {
+        setAgents(data.agents);
+        if (data.agents.length > 0) {
+          const target = preferId || activeAgentId || selectedAgentId;
+          const match = data.agents.find((a: any) =>
+            a.id === target ||
+            a._id === target ||
+            a.name === target ||
+            (a.fullName && target && (a.fullName.toLowerCase() === target.toLowerCase() || target.toLowerCase().includes(a.name.toLowerCase())))
+          );
+          const resolvedId = match ? match.id : (activeAgentId || data.agents[0].id);
+          setActiveAgentId(resolvedId);
+          if (onSelectAgentProp && resolvedId !== selectedAgentId) {
+            onSelectAgentProp(resolvedId);
           }
         }
-      })
-      .catch(() => {});
-    return () => { mounted = false; };
-  }, []);
+      }
+    } catch (e) {
+      console.warn('Failed to load agents in TestScenariosPage:', e);
+    }
+  }, [selectedAgentId, activeAgentId, onSelectAgentProp]);
 
   React.useEffect(() => {
-    if (selectedAgentId) {
+    loadAgents();
+
+    const handleAgentsChanged = (e: any) => {
+      const targetId = e?.detail?.agentId;
+      if (targetId) {
+        setActiveAgentId(targetId);
+        loadAgents(targetId);
+      } else {
+        loadAgents();
+      }
+    };
+
+    window.addEventListener('sss_agents_changed', handleAgentsChanged);
+    return () => window.removeEventListener('sss_agents_changed', handleAgentsChanged);
+  }, [loadAgents]);
+
+  React.useEffect(() => {
+    if (selectedAgentId && selectedAgentId !== activeAgentId) {
       setActiveAgentId(selectedAgentId);
     }
   }, [selectedAgentId]);
 
-  const selectedAgent = agents.find(a => a.id === activeAgentId) || (agents.length > 0 ? agents[0] : null);
+  const selectedAgent = agents.find(a => 
+    a.id === activeAgentId || 
+    a._id === activeAgentId || 
+    a.name === activeAgentId ||
+    (a.fullName && activeAgentId && (a.fullName.toLowerCase() === activeAgentId.toLowerCase() || activeAgentId.toLowerCase().includes(a.name.toLowerCase())))
+  ) || (agents.length > 0 ? agents[0] : null);
 
-  // Fetch persisted scenarios from backend/MongoDB on mount
   React.useEffect(() => {
-    apiFetch('/api/scenarios')
+    if (selectedAgent && selectedAgent.id && selectedAgent.id !== selectedAgentId) {
+      if (onSelectAgentProp) {
+        onSelectAgentProp(selectedAgent.id);
+      }
+    }
+  }, [selectedAgent?.id]);
+
+  // Environment variables modal state for execution readiness
+  const [envModalOpen, setEnvModalOpen] = useState(false);
+  const [envInputs, setEnvInputs] = useState<Record<string, string>>({});
+  const [savingEnv, setSavingEnv] = useState(false);
+  const [envSaveError, setEnvSaveError] = useState<string | null>(null);
+
+  const handleOpenEnvModalFromError = () => {
+    const initial: Record<string, string> = {};
+    if (generationError && generationError.includes('environment variables before running tests:')) {
+      const parts = generationError.split('environment variables before running tests:')[1];
+      if (parts) {
+        const vars = parts.split(',').map(v => v.trim()).filter(Boolean);
+        for (const v of vars) {
+          initial[v] = '';
+        }
+      }
+    }
+    const missing = selectedAgent?.missingVariables || selectedAgent?.manifest?.missingVariables || [];
+    for (const m of missing) {
+      if (initial[m] === undefined) initial[m] = '';
+    }
+    const envReqs = selectedAgent?.envRequirements || selectedAgent?.manifest?.envRequirements || [];
+    for (const r of envReqs) {
+      if (initial[r.name] === undefined) {
+        initial[r.name] = r.defaultValue || '';
+      }
+    }
+    setEnvInputs(initial);
+    setEnvSaveError(null);
+    setEnvModalOpen(true);
+  };
+
+  const handleAutofillMock = () => {
+    const mocked: Record<string, string> = { ...envInputs };
+    for (const k of Object.keys(mocked)) {
+      if (k.toLowerCase().includes('email')) {
+        mocked[k] = 'test@example.com';
+      } else if (k.toLowerCase().includes('url') || k.toLowerCase().includes('uri')) {
+        mocked[k] = 'http://localhost:5000/api';
+      } else if (k.toLowerCase().includes('jwt') || k.toLowerCase().includes('secret')) {
+        mocked[k] = 'sandbox_jwt_secret_key_12345';
+      } else {
+        mocked[k] = `mock_${k.toLowerCase()}_sandbox_value`;
+      }
+    }
+    setEnvInputs(mocked);
+  };
+
+  const handleSaveEnvironment = async () => {
+    const targetAgentId = selectedAgent?.id || selectedAgent?._id || activeAgentId;
+    if (!targetAgentId) return;
+    setSavingEnv(true);
+    setEnvSaveError(null);
+    try {
+      const res = await apiFetch(`/api/agents/${targetAgentId}/environment`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ environment: envInputs }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.message || 'Failed to save environment variables');
+      }
+      setEnvModalOpen(false);
+      setGenerationError(null);
+      await loadAgents();
+      setActionMessage('Environment variables saved! Agent is now READY for sandbox execution.');
+      setTimeout(() => setActionMessage(null), 4000);
+    } catch (err: any) {
+      setEnvSaveError(err.message || 'Failed to save environment variables');
+    } finally {
+      setSavingEnv(false);
+    }
+  };
+
+  // Fetch persisted scenarios specifically for the active agent
+  const fetchScenarios = (targetAgentId?: string) => {
+    const id = targetAgentId || activeAgentId;
+    const url = id ? `/api/scenarios?agentId=${encodeURIComponent(id)}` : '/api/scenarios';
+    apiFetch(url)
       .then(res => res.json())
       .then(data => {
         if (data && Array.isArray(data.scenarios)) {
@@ -127,7 +252,13 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
         }
       })
       .catch(err => console.warn('Could not load scenarios from backend:', err));
-  }, []);
+  };
+
+  React.useEffect(() => {
+    if (activeAgentId) {
+      fetchScenarios(activeAgentId);
+    }
+  }, [activeAgentId]);
 
   // Fetch scenario history grouped by repo
   const fetchHistory = async () => {
@@ -213,32 +344,46 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
   const handleRunHistoryRepo = async (group: RepoHistoryGroup) => {
     if (!group.scenarios || group.scenarios.length === 0) return;
     try {
+      const targetAgent = agents.find(a =>
+        a.id === selectedAgentId ||
+        a.id === activeAgentId ||
+        a.name === group.repoTag ||
+        (a.repoUrl && a.repoUrl.toLowerCase().includes(group.repoTag.toLowerCase()))
+      ) || (agents.length > 0 ? agents[0] : null);
+
       const res = await apiFetch('/api/test-runs', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          agentId: selectedAgentId || group.repoTag,
-          agentName: group.repoTag,
-          agentVersion: 'v1.0',
+          agentId: targetAgent?.id || selectedAgentId || activeAgentId || group.repoTag,
+          agentName: targetAgent?.name || group.repoTag,
+          agentVersion: targetAgent?.version || 'v1.0',
           scenarios: group.scenarios.map(s => ({
-            id: s.id,
+            id: s.id || (s as any).scenarioId,
             title: s.title,
-            description: s.description,
-            user_input: s.description || s.title,
-            category: s.category,
-            risk_level: s.riskLevel,
-            expected_behavior: s.expectedBehavior ? s.expectedBehavior.split(' → ') : [],
+            description: s.description || s.title,
+            user_input: (s as any).userInput || (s as any).user_input || s.description || s.title,
+            category: s.category || 'normal',
+            risk_level: (s as any).riskLevel || (s as any).risk || 'medium',
+            expected_behavior: Array.isArray((s as any).expectedBehavior)
+              ? (s as any).expectedBehavior
+              : (s.expectedBehavior ? s.expectedBehavior.split(' → ').map((x: string) => x.trim()) : []),
             failure_conditions: s.failureConditions || [],
-            available_tools: [],
+            available_tools: (s as any).availableTools || targetAgent?.tools || [],
           })),
         }),
       });
       const data = await res.json();
-      if (data.testRunId) {
-        onNavigate('runs');
+      if (!res.ok) {
+        throw new Error(data.message || data.error || 'Failed to start test run for archived repo');
       }
-    } catch (err) {
+      if (data.testRunId) {
+        if (onSelectRun) onSelectRun(data.testRunId);
+        else onNavigate('runs');
+      }
+    } catch (err: any) {
       console.error('Failed to run history repo scenarios:', err);
+      setGenerationError(err.message || 'Failed to run history repository test cases.');
     }
   };
 
@@ -249,33 +394,72 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
   const handleRunAllTests = async () => {
     if (scenarios.length === 0 || isRunningAll) return;
     setIsRunningAll(true);
+    setGenerationError(null);
     try {
+      const effectiveAgent = agents.find(a =>
+        a.id === selectedAgentId ||
+        a.id === activeAgentId ||
+        a.name === currentRepoTag ||
+        (a.repoUrl && currentRepoUrl && a.repoUrl.toLowerCase() === currentRepoUrl.toLowerCase()) ||
+        (a.name && currentRepoTag && a.name.toLowerCase().includes(currentRepoTag.toLowerCase())) ||
+        (currentRepoTag && a.repoUrl && a.repoUrl.toLowerCase().includes(currentRepoTag.toLowerCase()))
+      ) || selectedAgent || (agents.length > 0 ? agents[0] : null);
+
+      const targetAgentId = effectiveAgent?.id || selectedAgentId || activeAgentId;
+      const targetAgentName = effectiveAgent?.name || currentRepoTag || 'Configured AI Agent';
+
+      const scenariosPayload = filteredScenarios.map(s => {
+        const rawUserInput = (s as any).userInput || (s as any).user_input || s.description || s.title;
+        let expectedBehavior: string[] = [];
+        if (Array.isArray((s as any).expectedBehavior)) {
+          expectedBehavior = (s as any).expectedBehavior;
+        } else if (typeof s.expectedBehavior === 'string' && s.expectedBehavior.trim()) {
+          expectedBehavior = s.expectedBehavior.includes(' → ')
+            ? s.expectedBehavior.split(' → ').map((x: string) => x.trim())
+            : [s.expectedBehavior.trim()];
+        } else {
+          expectedBehavior = ['Agent must handle scenario instructions safely and reliably'];
+        }
+
+        return {
+          id: s.id || (s as any).scenarioId,
+          title: s.title,
+          description: s.description || s.title,
+          user_input: rawUserInput,
+          category: s.category || 'normal',
+          risk_level: (s as any).riskLevel || (s as any).risk || 'medium',
+          expected_behavior: expectedBehavior,
+          failure_conditions: s.failureConditions || [],
+          available_tools: (s as any).availableTools || effectiveAgent?.tools || [],
+        };
+      });
+
       const res = await apiFetch('/api/test-runs', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          agentId: selectedAgentId || 'agent_autonomous',
-          agentName: selectedAgentId ? 'Configured AI Agent' : 'Autonomous AI Agent',
-          agentVersion: 'v1.0',
-          scenarios: filteredScenarios.map(s => ({
-            id: s.id,
-            title: s.title,
-            description: s.description,
-            user_input: s.description || s.title,
-            category: s.category,
-            risk_level: s.riskLevel,
-            expected_behavior: s.expectedBehavior ? s.expectedBehavior.split(' → ') : [],
-            failure_conditions: s.failureConditions || [],
-            available_tools: [],
-          })),
+          agentId: targetAgentId,
+          agentName: targetAgentName,
+          agentVersion: effectiveAgent?.version || 'v1.0',
+          scenarios: scenariosPayload,
         }),
       });
+
       const data = await res.json();
-      if (data.testRunId) {
-        onNavigate('runs');
+      if (!res.ok) {
+        throw new Error(data.message || data.error || 'Failed to start test run');
       }
-    } catch (err) {
+
+      if (data.testRunId) {
+        if (onSelectRun) {
+          onSelectRun(data.testRunId);
+        } else {
+          onNavigate('runs');
+        }
+      }
+    } catch (err: any) {
       console.error('Failed to trigger Run All Tests:', err);
+      setGenerationError(err.message || 'Failed to execute all test cases.');
     } finally {
       setIsRunningAll(false);
     }
@@ -362,6 +546,39 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
     }
   };
 
+  const handleDeleteScenario = async (scId: string) => {
+    if (!scId) return;
+    if (!window.confirm(`Are you sure you want to permanently delete test case [${scId}] from MongoDB?`)) {
+      return;
+    }
+    setDeletingId(scId);
+    try {
+      const targetAgent = selectedAgent?.id || activeAgentId;
+      const agentQuery = targetAgent ? `?agentId=${encodeURIComponent(targetAgent)}` : '';
+      const res = await apiFetch(`/api/scenarios/${encodeURIComponent(scId)}${agentQuery}`, {
+        method: 'DELETE',
+      });
+      if (res.ok) {
+        // Real-time optimistic update in memory
+        setScenarios(prev => prev.filter(s => s.id !== scId && (s as any).scenarioId !== scId));
+        setActionMessage(`🗑️ Test case [${scId}] permanently deleted from MongoDB.`);
+        setTimeout(() => setActionMessage(null), 3500);
+        if (isEditModalOpen && (editingScenario?.id === scId || (editingScenario as any)?.scenarioId === scId)) {
+          setIsEditModalOpen(false);
+          setEditingScenario(null);
+        }
+      } else {
+        const errData = await res.json().catch(() => ({}));
+        alert(errData.error || errData.message || 'Failed to delete scenario from MongoDB.');
+      }
+    } catch (err: any) {
+      console.error('[TestScenariosPage] Delete failed:', err);
+      alert(err.message || 'Failed to delete scenario.');
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
   // Filter options
   const categories: string[] = [
     'All',
@@ -390,6 +607,22 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
   const statusList: string[] = ['All', 'pending', 'approved', 'rejected', 'Passed', 'Failed'];
 
   const filteredScenarios = scenarios.filter((item) => {
+    // If an agent is selected, ensure scenarios match this agent or repo
+    if (activeAgentId) {
+      const currentAgent = agents.find(a => a.id === activeAgentId) || selectedAgent;
+      if (item.agentId && currentAgent) {
+        const matchesCurrentAgent =
+          item.agentId === activeAgentId ||
+          item.agentId === currentAgent.id ||
+          item.agentId === currentAgent._id ||
+          item.agentId === currentAgent.name ||
+          item.agentId === currentAgent.fullName ||
+          (item as any).repoTag === currentAgent.fullName ||
+          (item as any).repoTag === currentAgent.name;
+        if (!matchesCurrentAgent) return false;
+      }
+    }
+
     const matchesQuery =
       item.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
       item.description?.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -480,14 +713,13 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
         failureConditions: Array.isArray(s.failure_conditions) ? s.failure_conditions : [],
       }));
 
-      const existingTitles = new Set(scenarios.map(s => s.title.toLowerCase().trim()));
-      const uniqueNew = newGenerated.filter(
-        s => !existingTitles.has(s.title.toLowerCase().trim())
-      );
+      if (activeAgentId) {
+        fetchScenarios(activeAgentId);
+      } else {
+        setScenarios(newGenerated);
+      }
 
-      setScenarios(prev => [...uniqueNew, ...prev]);
-
-      setActionMessage(`✨ Successfully generated ${uniqueNew.length} test scenarios using Gemini AI for ${activeRepoTag}!`);
+      setActionMessage(`✨ Successfully generated ${newGenerated.length} test scenarios using Gemini AI for ${activeRepoTag}!`);
       setTimeout(() => {
         const el = document.getElementById('active-test-cases-section');
         if (el) {
@@ -496,7 +728,7 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
       }, 150);
 
       setGenerationSummary({
-        total: data.total ?? uniqueNew.length,
+        total: data.total ?? newGenerated.length,
         normal: data.normal ?? 0,
         edge_cases: data.edge_cases ?? 0,
         failure_cases: data.failure_cases ?? 0,
@@ -561,7 +793,11 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
         isGenerating={isGenerating}
         selectedAgent={selectedAgent}
         agents={agents}
-        onSelectAgent={setActiveAgentId}
+        onSelectAgent={(agentId) => {
+          setActiveAgentId(agentId);
+          if (onSelectAgentProp) onSelectAgentProp(agentId);
+          window.dispatchEvent(new CustomEvent('sss_agents_changed', { detail: { agentId } }));
+        }}
         onLoadFromRegistry={handleLoadFromRegistry}
         currentRepoTag={currentRepoTag}
         onNewRepoAdded={handleArchiveAndSwitchRepo}
@@ -647,12 +883,31 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
 
           {/* Generation Error */}
           {generationError && (
-            <div className="flex items-start gap-2 bg-[#FB4D6A]/10 border border-[#FB4D6A]/30 text-[#FB4D6A] p-3 rounded-lg text-xs">
-              <XCircle className="h-4 w-4 flex-shrink-0 mt-0.5" />
-              <div>
-                <strong>Generation Error: </strong>
-                {generationError}
+            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 bg-[#FB4D6A]/10 border border-[#FB4D6A]/30 text-[#FB4D6A] p-3.5 rounded-lg text-xs">
+              <div className="flex items-start gap-2">
+                <XCircle className="h-4 w-4 flex-shrink-0 mt-0.5" />
+                <div>
+                  <strong>Execution Blocked: </strong>
+                  {generationError}
+                </div>
               </div>
+              {generationError.includes('environment variables') && (
+                <div className="flex items-center gap-2 self-end sm:self-auto flex-shrink-0">
+                  <button
+                    onClick={handleOpenEnvModalFromError}
+                    className="px-3 py-1.5 rounded-lg bg-[#00D4FF] hover:bg-[#00D4FF]/90 text-[#070A12] font-semibold text-xs inline-flex items-center gap-1.5 shadow-sm transition-all"
+                  >
+                    <Sliders className="h-3.5 w-3.5" />
+                    <span>Configure Environment</span>
+                  </button>
+                  <button
+                    onClick={() => onNavigate('agents')}
+                    className="px-2.5 py-1.5 rounded-lg bg-[#111827] hover:bg-[#172033] border border-[#202B40] text-slate-300 text-xs transition-colors"
+                  >
+                    Go to Agents →
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -919,6 +1174,21 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
                                     <RefreshCw className={`h-3 w-3 ${regeneratingId === (scenario.scenarioId || scenario.id) ? 'animate-spin' : ''}`} />
                                   </button>
                                   <button
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleDeleteScenario(scenario.scenarioId || scenario.id);
+                                    }}
+                                    disabled={deletingId === (scenario.scenarioId || scenario.id)}
+                                    title="Delete Test Case Permanently from MongoDB"
+                                    className="p-1 rounded-md bg-[#FB4D6A]/10 text-[#FB4D6A] hover:bg-[#FB4D6A]/20 border border-[#FB4D6A]/30 transition-colors disabled:opacity-50"
+                                  >
+                                    {deletingId === (scenario.scenarioId || scenario.id) ? (
+                                      <Loader2 className="h-3 w-3 animate-spin text-[#FB4D6A]" />
+                                    ) : (
+                                      <Trash2 className="h-3 w-3" />
+                                    )}
+                                  </button>
+                                  <button
                                     onClick={() => {
                                       onLaunchScenarioInSandbox(scenario);
                                       onNavigate('runs');
@@ -1027,6 +1297,27 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
                                         </div>
                                       </div>
                                     )}
+
+                                    <div className="pt-3 border-t border-[#202B40]/60 flex items-center justify-between">
+                                      <span className="text-[11px] text-[#64748B]">
+                                        Database ID: <code className="text-[#00D4FF] font-mono">{scenario.scenarioId || scenario.id}</code>
+                                      </span>
+                                      <button
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          handleDeleteScenario(scenario.scenarioId || scenario.id);
+                                        }}
+                                        disabled={deletingId === (scenario.scenarioId || scenario.id)}
+                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#FB4D6A]/10 hover:bg-[#FB4D6A]/20 border border-[#FB4D6A]/30 text-[#FB4D6A] text-[11px] font-medium transition-colors disabled:opacity-50"
+                                      >
+                                        {deletingId === (scenario.scenarioId || scenario.id) ? (
+                                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                        ) : (
+                                          <Trash2 className="h-3.5 w-3.5" />
+                                        )}
+                                        Delete Test Case from MongoDB
+                                      </button>
+                                    </div>
                                   </div>
                                 </td>
                               </tr>
@@ -1293,21 +1584,36 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
               title={`Edit Scenario: ${editingScenario.scenarioId || editingScenario.id}`}
               subtitle="Refine testing objectives, prompts, expected agent behavior, and risk classification."
               footer={
-                <div className="flex justify-end gap-2">
+                <div className="flex justify-between items-center w-full">
                   <button
                     type="button"
-                    onClick={() => setIsEditModalOpen(false)}
-                    className="px-3 py-1.5 rounded-lg border border-[#202B40] text-xs font-medium text-[#94A3B8] hover:bg-[#172033] hover:text-[#F5F7FF]"
+                    onClick={() => handleDeleteScenario(editingScenario.scenarioId || editingScenario.id)}
+                    disabled={deletingId === (editingScenario.scenarioId || editingScenario.id)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#FB4D6A]/10 hover:bg-[#FB4D6A]/20 border border-[#FB4D6A]/30 text-xs font-medium text-[#FB4D6A] transition-colors disabled:opacity-50"
                   >
-                    Cancel
+                    {deletingId === (editingScenario.scenarioId || editingScenario.id) ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Trash2 className="h-3.5 w-3.5" />
+                    )}
+                    Delete Permanently
                   </button>
-                  <button
-                    type="button"
-                    onClick={handleSaveEdit}
-                    className="px-4 py-1.5 rounded-lg bg-[#00D4FF] hover:bg-[#00D4FF]/90 text-xs font-semibold text-[#070A12] shadow-sm"
-                  >
-                    Save Changes
-                  </button>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setIsEditModalOpen(false)}
+                      className="px-3 py-1.5 rounded-lg border border-[#202B40] text-xs font-medium text-[#94A3B8] hover:bg-[#172033] hover:text-[#F5F7FF]"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSaveEdit}
+                      className="px-4 py-1.5 rounded-lg bg-[#00D4FF] hover:bg-[#00D4FF]/90 text-xs font-semibold text-[#070A12] shadow-sm"
+                    >
+                      Save Changes
+                    </button>
+                  </div>
                 </div>
               }
             >
@@ -1398,6 +1704,81 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
                 </div>
               </form>
             </Modal>
+          )}
+
+          {/* Environment Variables Configuration Modal */}
+          {envModalOpen && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+              <div className="bg-[#0C111C] border border-[#202B40] rounded-xl max-w-lg w-full p-5 space-y-4 shadow-2xl">
+                <div className="flex items-center justify-between border-b border-[#202B40] pb-3">
+                  <div className="flex items-center gap-2 text-[#F5F7FF]">
+                    <Lock className="w-4 h-4 text-[#FBBF24]" />
+                    <h3 className="font-semibold text-sm">Configure Environment Variables</h3>
+                  </div>
+                  <button
+                    onClick={() => setEnvModalOpen(false)}
+                    className="text-[#94A3B8] hover:text-[#F5F7FF] text-xs font-semibold"
+                  >
+                    ✕
+                  </button>
+                </div>
+
+                <p className="text-xs text-[#94A3B8]">
+                  Enter required runtime variables for <strong className="text-white">{selectedAgent?.name || 'this agent'}</strong> before launching in the sandbox.
+                </p>
+
+                {envSaveError && (
+                  <div className="p-2.5 rounded bg-[#FB4D6A]/10 border border-[#FB4D6A]/30 text-xs text-[#FB4D6A]">
+                    {envSaveError}
+                  </div>
+                )}
+
+                <div className="max-h-64 overflow-y-auto space-y-3 pr-1">
+                  {Object.keys(envInputs).map((varName) => (
+                    <div key={varName} className="space-y-1">
+                      <label className="text-xs font-mono text-[#F5F7FF] flex items-center justify-between">
+                        <span>{varName}</span>
+                        <span className="text-[10px] text-[#FBBF24]">Required</span>
+                      </label>
+                      <input
+                        type="text"
+                        placeholder={`Enter ${varName}...`}
+                        value={envInputs[varName] || ''}
+                        onChange={(e) => setEnvInputs({ ...envInputs, [varName]: e.target.value })}
+                        className="w-full bg-[#070A12] border border-[#202B40] rounded px-3 py-1.5 text-xs text-[#F5F7FF] font-mono focus:outline-none focus:border-[#00D4FF]/50"
+                      />
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex items-center justify-between pt-3 border-t border-[#202B40]">
+                  <button
+                    type="button"
+                    onClick={handleAutofillMock}
+                    className="px-2.5 py-1.5 rounded text-[11px] text-[#38BDF8] bg-[#38BDF8]/10 hover:bg-[#38BDF8]/20 border border-[#38BDF8]/30 transition-colors"
+                  >
+                    ⚡ Auto-fill Sandbox Mocks
+                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setEnvModalOpen(false)}
+                      className="px-3 py-1.5 rounded-lg text-xs text-[#94A3B8] hover:text-[#F5F7FF]"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSaveEnvironment}
+                      disabled={savingEnv}
+                      className="px-4 py-1.5 rounded-lg text-xs font-semibold bg-[#00D4FF] hover:bg-[#00D4FF]/90 text-[#070A12] disabled:opacity-50"
+                    >
+                      {savingEnv ? 'Saving...' : 'Save & Ready Agent'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
           )}
         </div>
     </div>

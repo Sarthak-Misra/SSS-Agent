@@ -6,20 +6,24 @@ const JWT_SECRET = process.env.JWT_SECRET || 'fallback_development_jwt_secret_12
 export const authMiddleware = async (req, res, next) => {
   try {
     const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      // If we want to strictly require auth, we return 401. 
-      // But maybe some endpoints are public? Let's just set req.user if present.
-      // Wait, if it's a data breach issue, we should require authentication.
-      return res.status(401).json({ error: 'Unauthorized', message: 'Missing or invalid token' });
+    let token = null;
+
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      token = authHeader.split(' ')[1];
+    } else if (req.query && req.query.token) {
+      token = req.query.token;
     }
 
-    const token = authHeader.split(' ')[1];
+    if (!token) {
+      return res.status(401).json({ error: 'UNAUTHORIZED_SESSION', message: 'Missing authentication session. Please sign in.', isSessionError: true });
+    }
+
     const decoded = jwt.verify(token, JWT_SECRET);
     
     // We can fetch the user to be sure they exist and get their organizationId
     const user = await User.findById(decoded.userId).lean();
     if (!user) {
-      return res.status(401).json({ error: 'Unauthorized', message: 'User not found' });
+      return res.status(401).json({ error: 'USER_NOT_FOUND', message: 'Session user no longer exists. Please sign in again.', isSessionError: true });
     }
 
     req.user = {
@@ -30,7 +34,12 @@ export const authMiddleware = async (req, res, next) => {
     
     next();
   } catch (err) {
-    console.error('[AuthMiddleware] Error:', err.message);
-    return res.status(401).json({ error: 'Unauthorized', message: 'Invalid token' });
+    const isExpired = err.name === 'TokenExpiredError';
+    console.warn(`[AuthMiddleware] Session rejected (${isExpired ? 'expired' : err.message})`);
+    return res.status(401).json({
+      error: isExpired ? 'SESSION_EXPIRED' : 'INVALID_SESSION',
+      message: isExpired ? 'Your login session has expired. Please sign in again.' : 'Invalid session credentials. Please sign in again.',
+      isSessionError: true,
+    });
   }
 };

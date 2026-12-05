@@ -4,6 +4,14 @@ import { Agent, TestScenario } from '../models/schema.js';
 import { isDatabaseConnected } from '../config/db.js';
 import { onboardedAgentsRegistry } from './agentController.js';
 
+// Fast in-memory caches to eliminate redundant roundtrips to Atlas
+const agentDocCache = new Map();
+const scenarioQueryCache = new Map();
+
+export function invalidateScenarioCache() {
+  scenarioQueryCache.clear();
+}
+
 export const ScenarioController = {
   async _getUserAgentIds(userId) {
     if (!isDatabaseConnected()) return [];
@@ -113,7 +121,8 @@ export const ScenarioController = {
             riskLevel: s.riskLevel || 'medium',
             availableTools: s.availableTools || s.available_tools || [],
             tags: s.tags || [],
-            source: 'ai_generated',
+            source: s.source || (result.isFallback ? 'fallback-generated' : 'ai_generated'),
+            isFallback: !!(s.isFallback || result.isFallback),
             status: 'pending',
           },
           { upsert: true, new: true }
@@ -152,6 +161,7 @@ export const ScenarioController = {
         });
       }
 
+      invalidateScenarioCache();
       return res.status(200).json({
         scenarios: savedDocs,
         total: savedDocs.length,
@@ -200,14 +210,43 @@ export const ScenarioController = {
 
     try {
       const { includeArchived, repoTag, agentId, category, riskLevel, status, search } = req.query || {};
+      const cacheKey = JSON.stringify({ includeArchived, repoTag, agentId, category, riskLevel, status, search, userId: req.user?.userId });
+      const cached = scenarioQueryCache.get(cacheKey);
+      if (cached && Date.now() < cached.expiresAt) {
+        return res.json({ scenarios: cached.scenarios, cached: true });
+      }
+
       const filter = {};
 
       if (includeArchived !== 'true') {
         filter.isArchived = { $ne: true };
       }
 
-      if (agentId) {
-        filter.agentId = agentId;
+      if (agentId && agentId !== 'All') {
+        let agentDoc = agentDocCache.get(agentId);
+        if (!agentDoc) {
+          if (mongoose.Types.ObjectId.isValid(agentId)) {
+            agentDoc = await Agent.findById(agentId).lean();
+          }
+          if (!agentDoc) {
+            agentDoc = await Agent.findOne({
+              $or: [{ name: agentId }, { fullName: agentId }, { repoName: agentId }],
+            }).lean();
+          }
+          if (agentDoc) {
+            agentDocCache.set(agentId, agentDoc);
+          }
+        }
+
+        const idsToMatch = [agentId];
+        if (agentDoc) {
+          idsToMatch.push(agentDoc._id.toString(), agentDoc.name, agentDoc.fullName, agentDoc.repoName);
+        }
+
+        filter.$or = [
+          { agentId: { $in: idsToMatch.filter(Boolean) } },
+          { repoTag: { $in: idsToMatch.filter(Boolean) } },
+        ];
       } else if (req.user?.userId) {
         const allowedAgentIds = await ScenarioController._getUserAgentIds(req.user.userId);
         filter.$or = [
@@ -278,6 +317,7 @@ export const ScenarioController = {
         createdAt: d.createdAt,
       }));
 
+      scenarioQueryCache.set(cacheKey, { scenarios: formatted, expiresAt: Date.now() + 5000 });
       return res.json({ scenarios: formatted });
     } catch (err) {
       console.error('[scenarioController] getScenarios error:', err.message);
@@ -313,6 +353,7 @@ export const ScenarioController = {
         return res.status(404).json({ error: 'Scenario not found' });
       }
 
+      invalidateScenarioCache();
       return res.json({ success: true, scenario: updated });
     } catch (err) {
       return res.status(500).json({ error: err.message });
@@ -344,6 +385,7 @@ export const ScenarioController = {
         return res.status(404).json({ error: 'Scenario not found' });
       }
 
+      invalidateScenarioCache();
       return res.json({ success: true, scenario: updated });
     } catch (err) {
       return res.status(500).json({ error: err.message });
@@ -352,13 +394,48 @@ export const ScenarioController = {
 
   /**
    * DELETE /api/scenarios/:scenarioId
+   * Permanently deletes a scenario from MongoDB Atlas in real time
    */
   async deleteScenario(req, res) {
     try {
       const { scenarioId } = req.params;
-      await TestScenario.deleteOne({ scenarioId });
-      return res.json({ success: true, scenarioId });
+      const { agentId } = req.query || {};
+
+      const orConditions = [{ scenarioId }];
+      if (mongoose.Types.ObjectId.isValid(scenarioId)) {
+        orConditions.push({ _id: scenarioId });
+      }
+
+      const query = { $or: orConditions };
+
+      if (agentId && agentId !== 'All') {
+        let agentDoc = null;
+        if (mongoose.Types.ObjectId.isValid(agentId)) {
+          agentDoc = await Agent.findById(agentId).lean();
+        }
+        if (!agentDoc) {
+          agentDoc = await Agent.findOne({
+            $or: [{ name: agentId }, { fullName: agentId }, { repoName: agentId }],
+          }).lean();
+        }
+        const idsToMatch = [agentId];
+        if (agentDoc) {
+          idsToMatch.push(agentDoc._id.toString(), agentDoc.name, agentDoc.fullName, agentDoc.repoName);
+        }
+        query.$and = [{
+          $or: [
+            { agentId: { $in: idsToMatch.filter(Boolean) } },
+            { repoTag: { $in: idsToMatch.filter(Boolean) } },
+          ],
+        }];
+      }
+
+      const result = await TestScenario.deleteMany(query);
+      console.log(`[scenarioController.deleteScenario] Deleted ${result.deletedCount} scenario(s) matching [${scenarioId}] from MongoDB`);
+      invalidateScenarioCache();
+      return res.json({ success: true, scenarioId, deletedCount: result.deletedCount });
     } catch (err) {
+      console.error('[scenarioController.deleteScenario] Error:', err);
       return res.status(500).json({ error: err.message });
     }
   },

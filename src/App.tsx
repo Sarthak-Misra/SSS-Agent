@@ -6,6 +6,13 @@ import { OverviewPage } from './components/pages/OverviewPage';
 import { GitHubReposPage } from './components/pages/GitHubReposPage';
 import { TestScenariosPage } from './components/pages/TestScenariosPage';
 import { TestRunPage } from './components/pages/TestRunPage';
+import { EvaluationHubPage } from './components/pages/EvaluationHubPage';
+import { SecurityHubPage } from './components/pages/SecurityHubPage';
+import { AdaptiveTestingHubPage } from './components/pages/AdaptiveTestingHubPage';
+import { BenchmarkHubPage } from './components/pages/BenchmarkHubPage';
+import { MonitoringHubPage } from './components/pages/MonitoringHubPage';
+import { CertificationHubPage } from './components/pages/CertificationHubPage';
+import { ContinuousEvaluationHubPage } from './components/pages/ContinuousEvaluationHubPage';
 import { AgentsPage } from './components/pages/AgentsPage';
 import { FailureAnalysisPage } from './components/pages/FailureAnalysisPage';
 import { ReliabilityPage } from './components/pages/ReliabilityPage';
@@ -27,12 +34,41 @@ export function App() {
     const saved = localStorage.getItem('sss_current_page') as NavPage;
     return saved || 'overview';
   });
-  const [selectedAgentId, setSelectedAgentId] = useState<string>('');
+  const [selectedAgentId, setSelectedAgentId] = useState<string>(() => {
+    return localStorage.getItem('sss_selected_agent') || '';
+  });
   const [selectedVersion, setSelectedVersion] = useState<string>('v1.0');
   const [currentRunId, setCurrentRunId] = useState<string>('');
   const [failureCount, setFailureCount] = useState<number>(0);
   const [scenarioOverride, setScenarioOverride] = useState<TestScenario | null>(null);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState<boolean>(false);
+
+  const handleSelectAgent = (agentId: string) => {
+    if (!agentId) return;
+    setSelectedAgentId(agentId);
+    localStorage.setItem('sss_selected_agent', agentId);
+    window.dispatchEvent(new CustomEvent('sss_agents_changed', { detail: { agentId } }));
+  };
+
+  useEffect(() => {
+    const handleAgentsChanged = (e: any) => {
+      const targetId = e?.detail?.agentId;
+      if (targetId && targetId !== selectedAgentId) {
+        setSelectedAgentId(targetId);
+        localStorage.setItem('sss_selected_agent', targetId);
+      }
+    };
+    window.addEventListener('sss_agents_changed', handleAgentsChanged);
+    return () => window.removeEventListener('sss_agents_changed', handleAgentsChanged);
+  }, [selectedAgentId]);
+
+  useEffect(() => {
+    const handleAuthExpired = () => {
+      setIsAuthenticated(false);
+    };
+    window.addEventListener('sss_auth_expired', handleAuthExpired);
+    return () => window.removeEventListener('sss_auth_expired', handleAuthExpired);
+  }, []);
 
   useEffect(() => {
     localStorage.setItem('sss_current_page', currentPage);
@@ -79,6 +115,7 @@ export function App() {
   };
 
   const handleSelectRun = (runId: string) => {
+    setScenarioOverride(null);
     setCurrentRunId(runId);
     setCurrentPage('runs');
   };
@@ -111,7 +148,7 @@ export function App() {
         {/* Topbar */}
         <Topbar
           selectedAgentId={selectedAgentId}
-          onSelectAgent={setSelectedAgentId}
+          onSelectAgent={handleSelectAgent}
           selectedVersion={selectedVersion}
           onSelectVersion={setSelectedVersion}
           onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
@@ -124,16 +161,14 @@ export function App() {
               <OverviewPage
                 onNavigate={setCurrentPage}
                 onSelectRun={handleSelectRun}
-                onSelectProject={(projId) => setSelectedAgentId(projId)}
+                onSelectProject={handleSelectAgent}
               />
             )}
 
             {currentPage === 'repositories' && (
               <GitHubReposPage
                 onNavigate={setCurrentPage}
-                onSelectProject={(projId) => {
-                  setSelectedAgentId(projId);
-                }}
+                onSelectProject={handleSelectAgent}
               />
             )}
 
@@ -141,7 +176,9 @@ export function App() {
               <TestScenariosPage
                 onNavigate={setCurrentPage}
                 onLaunchScenarioInSandbox={handleLaunchScenario}
+                onSelectRun={handleSelectRun}
                 selectedAgentId={selectedAgentId}
+                onSelectAgent={handleSelectAgent}
               />
             )}
 
@@ -150,14 +187,43 @@ export function App() {
                 currentRunId={currentRunId}
                 scenarioOverride={scenarioOverride}
                 selectedAgentId={selectedAgentId}
+                onSelectAgent={handleSelectAgent}
               />
+            )}
+
+            {currentPage === 'evaluations' && (
+              <EvaluationHubPage onNavigate={setCurrentPage} />
+            )}
+
+            {currentPage === 'security' && (
+              <SecurityHubPage onNavigate={setCurrentPage} />
+            )}
+
+            {currentPage === 'adaptive' && (
+              <AdaptiveTestingHubPage onSelectRun={handleSelectRun} />
+            )}
+
+            {currentPage === 'benchmarks' && (
+              <BenchmarkHubPage />
+            )}
+
+            {currentPage === 'continuous' && (
+              <ContinuousEvaluationHubPage selectedAgentId={selectedAgentId} onNavigate={setCurrentPage} />
+            )}
+
+            {currentPage === 'monitoring' && (
+              <MonitoringHubPage selectedAgentId={selectedAgentId} onNavigate={setCurrentPage} />
+            )}
+
+            {currentPage === 'certifications' && (
+              <CertificationHubPage selectedAgentId={selectedAgentId} onNavigate={setCurrentPage} />
             )}
 
             {currentPage === 'agents' && (
               <AgentsPage
                 onNavigate={setCurrentPage}
                 selectedAgentId={selectedAgentId}
-                onSelectAgent={setSelectedAgentId}
+                onSelectAgent={handleSelectAgent}
               />
             )}
 

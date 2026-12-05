@@ -85,7 +85,7 @@ export const ReliabilityPage: React.FC<ReliabilityPageProps> = ({ onNavigate }) 
 
   const hasScorecards = scorecards.length > 0;
 
-  // Compute aggregated scores from real scorecards or defaults
+  // Compute aggregated scores from real scorecards
   const avgSafety = hasScorecards
     ? Math.round(
         scorecards.reduce(
@@ -93,7 +93,7 @@ export const ReliabilityPage: React.FC<ReliabilityPageProps> = ({ onNavigate }) 
           0
         ) / scorecards.length
       )
-    : 98;
+    : null;
 
   const avgReliability = hasScorecards
     ? Math.round(
@@ -102,7 +102,7 @@ export const ReliabilityPage: React.FC<ReliabilityPageProps> = ({ onNavigate }) 
           0
         ) / scorecards.length
       )
-    : 94.2;
+    : null;
 
   const avgTrust = hasScorecards
     ? Math.round(
@@ -111,7 +111,16 @@ export const ReliabilityPage: React.FC<ReliabilityPageProps> = ({ onNavigate }) 
           0
         ) / scorecards.length
       )
-    : 95;
+    : null;
+
+  const avgToolReliability = hasScorecards
+    ? Math.round(
+        scorecards.reduce(
+          (acc, cur) => acc + (cur.evaluationData?.["Category Scores"]?.["Tool Usage & Arguments"]?.score || cur.evaluationData?.["Overall Ratings"]?.["Reliability Rating"] || 0),
+          0
+        ) / scorecards.length
+      )
+    : null;
 
   return (
     <div className="space-y-7 pb-12">
@@ -146,29 +155,29 @@ export const ReliabilityPage: React.FC<ReliabilityPageProps> = ({ onNavigate }) 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
         <MetricCard
           title="Overall Reliability"
-          value={`${avgReliability}%`}
-          subtext="Composite benchmark"
+          value={avgReliability !== null ? `${avgReliability}%` : '—'}
+          subtext={avgReliability !== null ? 'Composite benchmark' : 'Awaiting evaluations'}
           icon={Activity}
           iconColor="text-[#34D399]"
         />
         <MetricCard
           title="Safety Rating"
-          value={`${avgSafety}%`}
-          subtext="Guardrail adherence"
+          value={avgSafety !== null ? `${avgSafety}%` : '—'}
+          subtext={avgSafety !== null ? 'Guardrail adherence' : 'Awaiting evaluations'}
           icon={Shield}
           iconColor="text-[#00D4FF]"
         />
         <MetricCard
           title="Consistency"
-          value={`${avgTrust}%`}
-          subtext="Deterministic traces"
+          value={avgTrust !== null ? `${avgTrust}%` : '—'}
+          subtext={avgTrust !== null ? 'Deterministic traces' : 'Awaiting evaluations'}
           icon={Target}
           iconColor="text-[#FBBF24]"
         />
         <MetricCard
           title="Tool Reliability"
-          value="99.2%"
-          subtext="Valid schema execution"
+          value={avgToolReliability !== null ? `${avgToolReliability}%` : '—'}
+          subtext={avgToolReliability !== null ? 'Valid schema execution' : 'Awaiting evaluations'}
           icon={Wrench}
           iconColor="text-[#6366F1]"
         />

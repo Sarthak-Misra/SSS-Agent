@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { ProjectDiscoveryService } from './sandbox/index.js';
 
 /**
  * Universal Domain-Agnostic Agent Analyzer
@@ -75,7 +76,11 @@ export class AgentAnalyzer {
       };
     }
 
-    // 2. Detect Language, Runtime & Package Manager
+    // 2. Discover projects and manifests recursively
+    const discovery = await ProjectDiscoveryService.discoverProjects(targetDir);
+    manifest.discovery = discovery;
+    const primaryProj = discovery.primaryProject;
+
     const hasPackageJson = files.some(f => f.name === 'package.json');
     const hasRequirementsTxt = files.some(f => f.name === 'requirements.txt');
     const hasPyproject = files.some(f => f.name === 'pyproject.toml');
@@ -85,6 +90,20 @@ export class AgentAnalyzer {
     const hasBuildGradle = files.some(f => f.name === 'build.gradle');
     const hasCargoToml = files.some(f => f.name === 'Cargo.toml');
     const hasTsConfig = files.some(f => f.name === 'tsconfig.json');
+
+    // Dynamically locate any package.json across discovered projects (prioritizing primary runnable project)
+    const pkgProjects = discovery.projects.filter(p => p.manifests.some(m => m.manifest === 'package.json'));
+    const effectivePkgProj = pkgProjects.find(p => p === primaryProj) ||
+      pkgProjects.find(p => p.scripts?.start) ||
+      pkgProjects.find(p => p.relativePath === '.') ||
+      pkgProjects[0];
+    const effectivePkgPath = effectivePkgProj
+      ? effectivePkgProj.manifests.find(m => m.manifest === 'package.json')?.fullPath
+      : null;
+    const subPkgPrefix = (effectivePkgProj && effectivePkgProj.relativePath !== '.') ? effectivePkgProj.relativePath : '';
+    const hasEffectivePkg = !!effectivePkgPath;
+    const countJs = files.filter(f => f.name.endsWith('.js') || f.name.endsWith('.ts')).length;
+    const countPy = files.filter(f => f.name.endsWith('.py')).length;
 
     if (hints.runtime && hints.runtime !== 'auto' && hints.runtime !== 'Auto Detect') {
       const lowerHint = hints.runtime.toLowerCase();
@@ -98,10 +117,26 @@ export class AgentAnalyzer {
         manifest.runtime = hints.runtime;
         manifest.language = hints.runtime;
       }
-    } else if (hasRequirementsTxt || hasPyproject || hasPipfile || files.some(f => f.name.endsWith('.py'))) {
+    } else if (primaryProj && primaryProj.ecosystem !== 'unknown') {
+      manifest.runtime = primaryProj.ecosystem;
+      if (primaryProj.ecosystem === 'python') {
+        manifest.language = 'Python';
+      } else if (primaryProj.ecosystem === 'node') {
+        manifest.language = (hasTsConfig || files.some(f => f.name.endsWith('.ts'))) ? 'TypeScript' : 'JavaScript';
+      } else if (primaryProj.ecosystem === 'go') {
+        manifest.language = 'Go';
+      } else if (primaryProj.ecosystem === 'java') {
+        manifest.language = 'Java';
+      } else if (primaryProj.ecosystem === 'rust') {
+        manifest.language = 'Rust';
+      }
+    } else if (hasEffectivePkg && (countJs >= countPy || !hasRequirementsTxt)) {
+      manifest.language = (hasTsConfig || files.some(f => f.name.endsWith('.ts'))) ? 'TypeScript' : 'JavaScript';
+      manifest.runtime = 'node';
+    } else if (hasRequirementsTxt || hasPyproject || hasPipfile || (countPy > countJs)) {
       manifest.language = 'Python';
       manifest.runtime = 'python';
-    } else if (hasPackageJson || files.some(f => f.name.endsWith('.js') || f.name.endsWith('.ts'))) {
+    } else if (hasPackageJson || hasEffectivePkg || files.some(f => f.name.endsWith('.js') || f.name.endsWith('.ts'))) {
       manifest.language = (hasTsConfig || files.some(f => f.name.endsWith('.ts'))) ? 'TypeScript' : 'JavaScript';
       manifest.runtime = 'node';
     } else if (hasGoMod || files.some(f => f.name.endsWith('.go'))) {
@@ -116,50 +151,53 @@ export class AgentAnalyzer {
     }
 
     // 3. Extract Dependencies, Package Manager, Build & Start Commands
-    if (manifest.language === 'JavaScript' || manifest.language === 'TypeScript' || hasPackageJson) {
+    if (manifest.language === 'JavaScript' || manifest.language === 'TypeScript' || hasPackageJson || hasEffectivePkg) {
       manifest.packageManager = files.some(f => f.name === 'pnpm-lock.yaml') ? 'pnpm' :
         files.some(f => f.name === 'yarn.lock') ? 'yarn' : 'npm';
 
-      if (hasPackageJson) {
+      if (effectivePkgPath) {
         try {
-          const pkgPath = path.join(targetDir, 'package.json');
-          const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+          const pkg = JSON.parse(fs.readFileSync(effectivePkgPath, 'utf8'));
           manifest.name = pkg.name || manifest.name;
           const deps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
           manifest.dependencies = Object.keys(deps);
 
           if (pkg.scripts?.build) {
-            manifest.buildCommand = `${manifest.packageManager} run build`;
+            manifest.buildCommand = subPkgPrefix ? `npm --prefix ${subPkgPrefix} run build` : `${manifest.packageManager} run build`;
           }
 
           if (pkg.scripts?.start) {
-            manifest.startCommand = `${manifest.packageManager} start`;
+            manifest.startCommand = subPkgPrefix ? `npm --prefix ${subPkgPrefix} start` : `${manifest.packageManager} start`;
             if (!manifest.entryPoint) {
-              manifest.entryPoint = this._extractEntryFromScript(pkg.scripts.start);
+              const rawEntry = this._extractEntryFromScript(pkg.scripts.start);
+              manifest.entryPoint = subPkgPrefix && rawEntry && !rawEntry.startsWith(subPkgPrefix)
+                ? `${subPkgPrefix}/${rawEntry}`
+                : rawEntry;
             }
           }
 
           if (!manifest.entryPoint && pkg.main) {
-            manifest.entryPoint = pkg.main;
+            manifest.entryPoint = subPkgPrefix ? `${subPkgPrefix}/${pkg.main}` : pkg.main;
           }
         } catch { /* ignore parse error */ }
       }
     } else if (manifest.language === 'Python' || hasRequirementsTxt || hasPyproject) {
       manifest.packageManager = hasPipfile ? 'pipenv' : (hasPyproject ? 'poetry' : 'pip');
 
-      if (hasRequirementsTxt) {
+      const reqManifest = discovery.projects.flatMap(p => p.manifests).find(m => m.manifest.toLowerCase() === 'requirements.txt');
+      const pypManifest = discovery.projects.flatMap(p => p.manifests).find(m => m.manifest.toLowerCase() === 'pyproject.toml');
+
+      if (reqManifest && fs.existsSync(reqManifest.fullPath)) {
         try {
-          const reqPath = path.join(targetDir, 'requirements.txt');
-          const content = fs.readFileSync(reqPath, 'utf8');
+          const content = fs.readFileSync(reqManifest.fullPath, 'utf8');
           manifest.dependencies = content
             .split('\n')
             .map(l => l.trim().split(/[=<>~;#]/)[0].trim())
             .filter(l => l && !l.startsWith('#') && !l.startsWith('-'));
         } catch { /* ignore */ }
-      } else if (hasPyproject) {
+      } else if (pypManifest && fs.existsSync(pypManifest.fullPath)) {
         try {
-          const pypPath = path.join(targetDir, 'pyproject.toml');
-          const content = fs.readFileSync(pypPath, 'utf8');
+          const content = fs.readFileSync(pypManifest.fullPath, 'utf8');
           const depMatches = content.matchAll(/([a-zA-Z0-9_-]+)\s*=\s*["'][^"']+["']/g);
           for (const m of depMatches) {
             if (!['name', 'version', 'description'].includes(m[1].toLowerCase())) {
@@ -183,10 +221,17 @@ export class AgentAnalyzer {
     if (!manifest.entryPoint) {
       if (hints.entryPoint && hints.entryPoint !== 'auto' && hints.entryPoint !== 'Auto Detect') {
         manifest.entryPoint = hints.entryPoint;
+      } else if (primaryProj && primaryProj.entrypointCandidates.length > 0) {
+        const cand = primaryProj.entrypointCandidates[0];
+        manifest.entryPoint = (primaryProj.relativePath && primaryProj.relativePath !== '.' && !cand.startsWith(primaryProj.relativePath))
+          ? `${primaryProj.relativePath}/${cand}`
+          : cand;
       } else if (manifest.language === 'Python') {
         const candidatePy = [
           'agent.py', 'main.py', 'app.py', 'server.py', 'run.py', 'index.py',
           'src/agent.py', 'src/main.py', 'src/app.py',
+          'backend/main.py', 'backend/app.py', 'backend/server.py', 'backend/src/main.py', 'backend/src/app.py',
+          'server/main.py', 'server/app.py', 'server/server.py', 'api/main.py', 'api/app.py',
         ];
         for (const cand of candidatePy) {
           const match = files.find(f => f.relativePath.replace(/\\/g, '/') === cand || f.name === cand);
@@ -204,6 +249,8 @@ export class AgentAnalyzer {
           'agent.js', 'index.js', 'main.js', 'app.js', 'server.js',
           'agent.ts', 'index.ts', 'main.ts', 'app.ts',
           'src/agent.js', 'src/index.js', 'src/main.js', 'src/agent.ts', 'src/index.ts', 'src/main.ts',
+          'backend/src/server.js', 'backend/src/index.js', 'backend/src/app.js', 'backend/server.js', 'backend/index.js',
+          'server/server.js', 'server/index.js', 'api/server.js', 'api/index.js',
         ];
         for (const cand of candidateJs) {
           const match = files.find(f => f.relativePath.replace(/\\/g, '/') === cand || f.name === cand);
@@ -221,12 +268,20 @@ export class AgentAnalyzer {
 
     // Set default start command if not explicitly defined
     if (!manifest.startCommand && manifest.entryPoint) {
+      const allDepsLower = manifest.dependencies.map(d => d.toLowerCase());
       if (manifest.language === 'Python') {
-        manifest.startCommand = `python ${manifest.entryPoint}`;
-      } else if (manifest.language === 'JavaScript') {
+        if (allDepsLower.some(d => d.includes('fastapi')) || manifest.framework === 'FastAPI') {
+          const mod = manifest.entryPoint.replace(/\.py$/, '').replace(/[\\/]/g, '.');
+          manifest.startCommand = `uvicorn ${mod}:app --port 8000`;
+        } else {
+          manifest.startCommand = `python ${manifest.entryPoint}`;
+        }
+      } else if (/\.(js|mjs|cjs)$/i.test(manifest.entryPoint) || manifest.language === 'JavaScript') {
         manifest.startCommand = `node ${manifest.entryPoint}`;
-      } else if (manifest.language === 'TypeScript') {
+      } else if (manifest.language === 'TypeScript' && !/\.(js|mjs|cjs)$/i.test(manifest.entryPoint)) {
         manifest.startCommand = `npx ts-node ${manifest.entryPoint}`;
+      } else {
+        manifest.startCommand = `node ${manifest.entryPoint}`;
       }
     }
 
@@ -251,9 +306,9 @@ export class AgentAnalyzer {
     } else if (allDeps.some(d => d.includes('@google/genai') || d.includes('google-generativeai'))) {
       manifest.framework = 'Google GenAI';
     } else if (allDeps.some(d => d.includes('fastapi'))) {
-      manifest.framework = 'FastAPI Agent';
+      manifest.framework = 'FastAPI';
     } else if (allDeps.some(d => d.includes('express'))) {
-      manifest.framework = 'Express Agent';
+      manifest.framework = 'Express';
     }
 
     // 6. Inspect Source Code for Tools, Endpoints, External APIs, and Env Vars
@@ -288,11 +343,17 @@ export class AgentAnalyzer {
     manifest.detectedEndpoints = uniqueEndpoints;
 
     // 8. Infer Capabilities purely from evidence — never fabricate or assume domains
+    const KNOWN_AI_FRAMEWORKS = [
+      'LangGraph', 'CrewAI', 'AutoGen', 'LangChain', 'LlamaIndex',
+      'OpenAI SDK', 'Anthropic SDK', 'Google GenAI',
+    ];
+    const isAiFramework = KNOWN_AI_FRAMEWORKS.some(f => (manifest.framework || '').toLowerCase().includes(f.toLowerCase()));
+
     const capabilities = new Set();
-    if (manifest.llmProviders.length > 0 || manifest.framework !== 'custom') {
+    if (manifest.llmProviders.length > 0 || isAiFramework) {
       capabilities.add('llm_reasoning');
     }
-    if (manifest.detectedTools.length > 0) {
+    if (manifest.detectedTools.length > 0 && (manifest.llmProviders.length > 0 || isAiFramework)) {
       capabilities.add('tool_execution');
     }
     if (manifest.detectedEndpoints.length > 0) {
@@ -304,6 +365,44 @@ export class AgentAnalyzer {
     if (manifest.externalServices.length > 0 || manifest.networkRequirements.length > 0) {
       capabilities.add('external_api_calls');
     }
+
+    // 8b. Robust Archetype & Interaction Protocol Detection (Distinguishes AI Agents from conventional Web Apps/APIs)
+    const conversationalEndpoints = (manifest.detectedEndpoints || []).filter(e => {
+      const p = (e.path || '').toLowerCase();
+      return p.includes('chat') || p.includes('agent') || p.includes('bot') ||
+             p.includes('completions') || p.includes('generate') || p.includes('ask') ||
+             p.includes('query') || p.includes('predict') || p.includes('conversation');
+    });
+
+    const hasLlmProviders = (manifest.llmProviders || []).length > 0;
+    const hasAgentFramework = isAiFramework;
+    const hasConversationalEndpoint = conversationalEndpoints.length > 0;
+    const hasAgentTools = (manifest.detectedTools || []).length > 0 && (hasLlmProviders || hasAgentFramework);
+
+    const hasAgentInterface = hasLlmProviders || hasAgentFramework || hasConversationalEndpoint || hasAgentTools;
+
+    let archetype = 'CLI_APPLICATION';
+    let interactionProtocol = 'CLI_BATCH';
+
+    if (hasAgentInterface) {
+      archetype = 'AI_AGENT';
+      capabilities.add('ai_agent');
+      interactionProtocol = hasConversationalEndpoint ? 'HTTP_CHAT_API' : 'CLI_STDIN_STDOUT';
+    } else if (manifest.detectedEndpoints.length > 0) {
+      archetype = 'REST_API';
+      interactionProtocol = 'REST_API';
+    } else if (manifest.framework === 'browser-client' || (!manifest.entryPoint && files.some(f => f.name === 'index.html'))) {
+      archetype = 'STATIC_FRONTEND';
+      interactionProtocol = 'STATIC_WEB';
+    } else if (manifest.entryPoint) {
+      archetype = 'CLI_APPLICATION';
+      interactionProtocol = 'CLI_BATCH';
+    }
+
+    manifest.archetype = archetype;
+    manifest.hasAgentInterface = hasAgentInterface;
+    manifest.conversationalEndpoints = conversationalEndpoints;
+    manifest.interactionProtocol = interactionProtocol;
     manifest.detectedCapabilities = [...capabilities];
 
     // Status: CONFIGURATION_REQUIRED if missing required environment variables, READY if entry point was detected, else ANALYZED

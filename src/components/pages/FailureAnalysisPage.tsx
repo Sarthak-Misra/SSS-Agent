@@ -89,7 +89,7 @@ export const FailureAnalysisPage: React.FC<FailureAnalysisPageProps> = ({
   const filteredFailures = failures.filter((f) => {
     if (severityFilter !== 'All' && f.severity?.toUpperCase() !== severityFilter.toUpperCase()) return false;
     if (categoryFilter !== 'All' && f.category?.toLowerCase() !== categoryFilter.toLowerCase()) return false;
-    if (agentFilter !== 'All' && (f.agentName || 'Customer Support Agent') !== agentFilter) return false;
+    if (agentFilter !== 'All' && (f.agentName || 'Unassigned') !== agentFilter) return false;
 
     if (!searchQuery.trim()) return true;
     const q = searchQuery.toLowerCase();
@@ -108,7 +108,7 @@ export const FailureAnalysisPage: React.FC<FailureAnalysisPageProps> = ({
   };
 
   const uniqueAgents = Array.from(
-    new Set(failures.map((f) => f.agentName || 'Customer Support Agent').filter(Boolean))
+    new Set(failures.map((f) => f.agentName || 'Unassigned').filter(Boolean))
   );
 
   // If inspecting a specific failure
@@ -158,7 +158,7 @@ export const FailureAnalysisPage: React.FC<FailureAnalysisPageProps> = ({
             {selectedFailure.scenarioTitle}
           </h1>
           <p className="text-xs text-[#94A3B8]">
-            Agent: <strong className="text-[#F5F7FF]">{selectedFailure.agentName || 'Customer Support Agent'}</strong> · Detected {selectedFailure.createdAt ? new Date(selectedFailure.createdAt).toLocaleString() : 'Recently'}
+            Agent: <strong className="text-[#F5F7FF]">{selectedFailure.agentName || 'Unassigned'}</strong> · Detected {selectedFailure.createdAt ? new Date(selectedFailure.createdAt).toLocaleString() : 'Recently'}
           </p>
         </div>
 
@@ -316,7 +316,7 @@ export const FailureAnalysisPage: React.FC<FailureAnalysisPageProps> = ({
                         {f.scenarioId || f.id}
                       </div>
                     </td>
-                    <td className="py-3 px-4 text-[#94A3B8]">{f.agentName || 'Customer Support Agent'}</td>
+                    <td className="py-3 px-4 text-[#94A3B8]">{f.agentName || 'Unassigned'}</td>
                     <td className="py-3 px-4">
                       <CategoryBadge category={f.category || 'Tool Failure'} size="xs" />
                     </td>

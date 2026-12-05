@@ -1,11 +1,24 @@
 import path from 'path';
+import fs from 'fs';
 import { Agent, AgentVersion } from '../models/schema.js';
 import { isDatabaseConnected } from '../config/db.js';
 import { AgentAnalyzer } from '../services/agentAnalyzer.js';
 import { RepoService } from '../services/repoService.js';
+import { ConfigurationRequirementDetector, SecureSecretVault } from '../services/sandbox/index.js';
 
 // In-memory registry of onboarded agents & active onboarding jobs
 export const onboardedAgentsRegistry = new Map();
+
+// Fast in-memory cache for agent lists (5-second TTL per user)
+const agentListCache = new Map();
+
+export function invalidateAgentCache(userId) {
+  if (userId) {
+    agentListCache.delete(userId);
+  } else {
+    agentListCache.clear();
+  }
+}
 
 export const AgentController = {
   /**
@@ -71,6 +84,7 @@ export const AgentController = {
             userId: req.user.userId,
           });
           agentId = agentDoc._id.toString();
+          invalidateAgentCache(req.user.userId);
         } catch { /* proceed with in-memory if DB fails */ }
       }
 
@@ -128,16 +142,24 @@ export const AgentController = {
         appendLog(`[Preparation] Build completed`);
       }
 
-      const finalStatus = (manifest.missingVariables && manifest.missingVariables.length > 0)
-        ? 'CONFIGURATION_REQUIRED'
-        : 'READY';
-      manifest.status = finalStatus;
+      // Step 6: Dynamic Configuration Requirement Analysis (Section 1)
+      appendLog(`[Configuration] Running dynamic requirement detector`);
+      const configSchema = await ConfigurationRequirementDetector.detectRequirements(cloneResult.targetDir, {
+        existingEnv: environment || {},
+      });
+      manifest.configurationSchema = configSchema;
 
-      if (finalStatus === 'CONFIGURATION_REQUIRED') {
-        appendLog(`[Configuration] Agent requires configuration: missing environment variables [${manifest.missingVariables.join(', ')}]`);
+      if (configSchema.requiresUserInput) {
+        manifest.status = 'CONFIGURATION_REQUIRED';
+        manifest.missingVariables = configSchema.requirements.filter(r => r.required).map(r => r.key);
+        appendLog(`[Configuration] Repository requires configuration: missing required inputs [${manifest.missingVariables.join(', ')}]`);
       } else {
-        appendLog(`[Preparation] Agent ready`);
+        manifest.status = 'READY';
+        manifest.missingVariables = [];
+        appendLog(`[Configuration] Requirements fully satisfied (${configSchema.totalDetected} detected). Agent ready.`);
       }
+
+      const finalStatus = manifest.status;
 
       // Store in memory
       const agentRecord = {
@@ -209,10 +231,13 @@ export const AgentController = {
         }
       }
 
+      invalidateAgentCache(req.user?.userId);
       return res.status(201).json({
         agentId,
         jobId,
         status: finalStatus,
+        requiresUserInput: Boolean(configSchema?.requiresUserInput),
+        configurationSchema: configSchema,
         missingVariables: manifest.missingVariables || [],
         envRequirements: manifest.envRequirements || [],
         agent: {
@@ -420,6 +445,12 @@ export const AgentController = {
       createdAt: ag.createdAt,
     }));
 
+    const userId = req.user?.userId || 'anonymous';
+    const cached = agentListCache.get(userId);
+    if (cached && Date.now() < cached.expiresAt) {
+      return res.json({ agents: cached.agents });
+    }
+
     if (!isDatabaseConnected()) {
       return res.json({ agents: memoryAgents });
     }
@@ -430,12 +461,25 @@ export const AgentController = {
         : {};
       let agents = await Agent.find(userFilter).sort({ createdAt: -1 }).lean();
 
+      // Batch query all versions in 1 trip instead of N trips
+      const agentIds = agents.map(ag => ag._id);
+      const allVersions = await AgentVersion.find({ agentId: { $in: agentIds } }).sort({ createdAt: -1 }).lean();
+      
+      const versionsByAgentId = new Map();
+      for (const ver of allVersions) {
+        const key = ver.agentId.toString();
+        if (!versionsByAgentId.has(key)) {
+          versionsByAgentId.set(key, []);
+        }
+        versionsByAgentId.get(key).push(ver);
+      }
+
       const result = [];
       const seenIds = new Set();
 
       for (const ag of agents) {
         seenIds.add(ag._id.toString());
-        const versions = await AgentVersion.find({ agentId: ag._id }).sort({ createdAt: -1 }).lean();
+        const versions = versionsByAgentId.get(ag._id.toString()) || [];
         const latest = versions[0] || {};
         const manifest = latest.manifest || ag.manifest || {};
 
@@ -490,6 +534,7 @@ export const AgentController = {
         }
       }
 
+      agentListCache.set(userId, { agents: result, expiresAt: Date.now() + 5000 });
       return res.json({ agents: result });
     } catch (err) {
       console.error('[agentController] listAgents error:', err.message);
@@ -672,6 +717,7 @@ export const AgentController = {
         manifest: manifest || null,
       });
 
+      invalidateAgentCache(req.user?.userId);
       return res.status(201).json({
         id: agent._id.toString(),
         name: agent.name,
@@ -796,6 +842,155 @@ export const AgentController = {
     } catch (err) {
       console.error('[agentController] updateAgentEnvironment error:', err.message);
       return res.status(500).json({ error: 'UPDATE_FAILED', message: err.message });
+    }
+  },
+
+  /**
+   * POST /api/agents/:id/submit-configuration
+   * Validates and injects user-supplied configuration into the isolated execution sandbox.
+   */
+  async submitConfiguration(req, res) {
+    try {
+      const { id } = req.params;
+      const { configuration = {}, mockServices = false } = req.body || {};
+
+      let agent = onboardedAgentsRegistry.get(id);
+      let agentDoc = null;
+      if (!agent && isDatabaseConnected()) {
+        agentDoc = await Agent.findById(id).lean();
+        if (agentDoc) {
+          agent = {
+            id: agentDoc._id.toString(),
+            agentId: agentDoc._id.toString(),
+            workspaceDir: agentDoc.workspaceDir,
+            manifest: agentDoc.manifest || {},
+            userId: agentDoc.userId,
+            name: agentDoc.name,
+          };
+        }
+      }
+
+      if (!agent) {
+        return res.status(404).json({ error: 'AGENT_NOT_FOUND', message: `Agent with id ${id} not found.` });
+      }
+
+      const workspaceDir = agent.workspaceDir || agent.manifest?.workspaceDir;
+      let schema = agent.manifest?.configurationSchema;
+
+      if (!schema && workspaceDir && fs.existsSync(workspaceDir)) {
+        schema = await ConfigurationRequirementDetector.detectRequirements(workspaceDir);
+      }
+
+      // Validate configuration using SecureSecretVault
+      const validation = SecureSecretVault.validate(configuration, schema || { requirements: [] });
+      if (!validation.isValid) {
+        return res.status(400).json({
+          error: 'CONFIGURATION_VALIDATION_FAILED',
+          message: 'One or more required fields are missing or invalid.',
+          errors: validation.errors,
+        });
+      }
+
+      // Store execution-scoped secrets securely in vault
+      SecureSecretVault.storeSecrets(id, validation.sanitized);
+
+      // Update agent status in memory and database
+      agent.status = 'READY';
+      if (agent.manifest) {
+        agent.manifest.status = 'READY';
+        agent.manifest.missingVariables = [];
+        agent.manifest.environment = { ...(agent.manifest.environment || {}), ...validation.sanitized };
+      }
+      onboardedAgentsRegistry.set(id, agent);
+
+      if (isDatabaseConnected()) {
+        await Agent.findByIdAndUpdate(id, {
+          status: 'READY',
+          'manifest.status': 'READY',
+          'manifest.missingVariables': [],
+        });
+      }
+
+      // Safe logging without secrets
+      const safeKeys = Object.keys(validation.sanitized);
+      console.log(`[AgentController] Injected validated configuration for ${agent.name || id}: [${safeKeys.join(', ')}] -> status: READY`);
+
+      return res.json({
+        success: true,
+        status: 'READY',
+        message: 'Configuration validated and injected into sandbox session.',
+        missingRequired: [],
+      });
+    } catch (err) {
+      console.error('[AgentController.submitConfiguration]', err);
+      return res.status(500).json({ error: 'SUBMIT_FAILED', message: err.message || 'Failed to submit configuration.' });
+    }
+  },
+
+  /**
+   * GET /api/agents/:id/requirements
+   * Returns dynamic requirement schema for an onboarded agent.
+   */
+  async getRequirements(req, res) {
+    try {
+      const { id } = req.params;
+      let agent = onboardedAgentsRegistry.get(id);
+      if (!agent && isDatabaseConnected()) {
+        const doc = await Agent.findById(id).lean();
+        if (doc) agent = { ...doc, id: doc._id.toString() };
+      }
+      if (!agent) {
+        return res.status(404).json({ error: 'AGENT_NOT_FOUND', message: `Agent with id ${id} not found.` });
+      }
+
+      const workspaceDir = agent.workspaceDir || agent.manifest?.workspaceDir;
+      const cachedSchema = agent.manifest?.configurationSchema || agent.configurationSchema;
+      if (!workspaceDir || !fs.existsSync(workspaceDir)) {
+        if (cachedSchema) {
+          return res.json({
+            success: true,
+            schema: cachedSchema,
+            requiresUserInput: Boolean(cachedSchema.requiresUserInput),
+          });
+        }
+        return res.status(400).json({ error: 'WORKSPACE_UNAVAILABLE', message: 'Agent workspace directory unavailable on host.' });
+      }
+
+      const schema = await ConfigurationRequirementDetector.detectRequirements(workspaceDir, {
+        existingEnv: SecureSecretVault.getSecrets(id),
+      });
+
+      return res.json({
+        success: true,
+        schema,
+        requiresUserInput: schema.requiresUserInput,
+      });
+    } catch (err) {
+      return res.status(500).json({ error: 'REQUIREMENTS_FAILED', message: err.message });
+    }
+  },
+
+  /**
+   * POST /api/agents/analyze-requirements
+   * Scans a target repository on-demand to generate dynamic schema.
+   */
+  async analyzeRequirements(req, res) {
+    try {
+      const { repoUrl, branch } = req.body || {};
+      if (!repoUrl) {
+        return res.status(400).json({ error: 'REPO_URL_REQUIRED', message: 'repoUrl is required.' });
+      }
+
+      const cloneRes = await RepoService.cloneRepo(repoUrl, { branch });
+      const schema = await ConfigurationRequirementDetector.detectRequirements(cloneRes.targetDir);
+      return res.json({
+        success: true,
+        schema,
+        requiresUserInput: schema.requiresUserInput,
+        targetDir: cloneRes.targetDir,
+      });
+    } catch (err) {
+      return res.status(500).json({ error: 'ANALYZE_FAILED', message: err.message });
     }
   },
 };

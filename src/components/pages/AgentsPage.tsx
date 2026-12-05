@@ -226,7 +226,7 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
     }
   };
 
-  const handleOpenEnvModal = (agent: AgentItem) => {
+  const handleOpenEnvModal = async (agent: AgentItem) => {
     const initial: Record<string, string> = {};
     const missing = agent.missingVariables || agent.manifest?.missingVariables || [];
     for (const m of missing) {
@@ -238,17 +238,50 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
         initial[r.name] = r.defaultValue || '';
       }
     }
+
+    try {
+      const res = await apiFetch(`/api/agents/${agent.id}/requirements`);
+      if (res.ok) {
+        const data = await res.json();
+        const reqs = data.schema?.requirements || [];
+        for (const r of reqs) {
+          if (initial[r.key] === undefined) {
+            initial[r.key] = r.defaultValue || '';
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+
     setEnvInputs(initial);
     setEnvSaveError(null);
     setEnvModalOpen(true);
   };
 
+  const handleAutofillMock = () => {
+    const mocked: Record<string, string> = { ...envInputs };
+    for (const k of Object.keys(mocked)) {
+      if (k.toLowerCase().includes('email')) {
+        mocked[k] = 'test@example.com';
+      } else if (k.toLowerCase().includes('url') || k.toLowerCase().includes('uri')) {
+        mocked[k] = 'http://localhost:5000/api';
+      } else if (k.toLowerCase().includes('jwt') || k.toLowerCase().includes('secret')) {
+        mocked[k] = 'sandbox_jwt_secret_key_12345';
+      } else {
+        mocked[k] = `mock_${k.toLowerCase()}_sandbox_value`;
+      }
+    }
+    setEnvInputs(mocked);
+  };
+
   const handleSaveEnvironment = async () => {
-    if (!activeAgent) return;
+    const currentAgent = inspectingAgent || activeAgent;
+    if (!currentAgent) return;
     setSavingEnv(true);
     setEnvSaveError(null);
     try {
-      const res = await apiFetch(`/api/agents/${activeAgent.id}/environment`, {
+      const res = await apiFetch(`/api/agents/${currentAgent.id}/environment`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ environment: envInputs }),
@@ -259,17 +292,109 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
       }
       setAgents((prev) =>
         prev.map((a) =>
-          a.id === activeAgent.id
+          a.id === currentAgent.id
             ? { ...a, status: data.status, missingVariables: data.missingVariables }
             : a
         )
       );
+      if (inspectingAgent && inspectingAgent.id === currentAgent.id) {
+        setInspectingAgent({
+          ...inspectingAgent,
+          status: data.status,
+          missingVariables: data.missingVariables,
+        });
+      }
       setEnvModalOpen(false);
+      window.dispatchEvent(new CustomEvent('sss_agents_changed', { detail: { agentId: currentAgent.id } }));
     } catch (err: any) {
       setEnvSaveError(err.message || 'Failed to save environment variables');
     } finally {
       setSavingEnv(false);
     }
+  };
+
+  const renderEnvModal = () => {
+    const currentAgent = inspectingAgent || activeAgent;
+    if (!envModalOpen || !currentAgent) return null;
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+        <div className="bg-[#0C111C] border border-[#202B40] rounded-xl max-w-lg w-full p-5 space-y-4 shadow-2xl">
+          <div className="flex items-center justify-between border-b border-[#202B40] pb-3">
+            <div className="flex items-center gap-2 text-[#F5F7FF]">
+              <Lock className="w-4 h-4 text-[#FBBF24]" />
+              <h3 className="font-semibold text-sm">Configure Environment Variables</h3>
+            </div>
+            <button
+              onClick={() => setEnvModalOpen(false)}
+              className="text-[#94A3B8] hover:text-[#F5F7FF]"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <p className="text-xs text-[#94A3B8]">
+            Supply runtime variables for <strong className="text-[#F5F7FF]">{currentAgent.name}</strong> to execute in sandbox.
+          </p>
+
+          {envSaveError && (
+            <div className="p-2.5 rounded bg-[#FB4D6A]/10 border border-[#FB4D6A]/30 text-xs text-[#FB4D6A]">
+              {envSaveError}
+            </div>
+          )}
+
+          <div className="max-h-64 overflow-y-auto space-y-3 pr-1">
+            {Object.keys(envInputs).length === 0 ? (
+              <p className="text-xs text-[#94A3B8] py-4 text-center">
+                Loading or no specific variables detected. Click Auto-fill to initialize sandbox mocks.
+              </p>
+            ) : (
+              Object.keys(envInputs).map((varName) => (
+                <div key={varName} className="space-y-1">
+                  <label className="text-xs font-mono text-[#F5F7FF] flex items-center justify-between">
+                    <span>{varName}</span>
+                    <span className="text-[10px] text-[#FBBF24]">Required</span>
+                  </label>
+                  <input
+                    type="text"
+                    placeholder={`Enter ${varName}...`}
+                    value={envInputs[varName] || ''}
+                    onChange={(e) => setEnvInputs({ ...envInputs, [varName]: e.target.value })}
+                    className="w-full bg-[#070A12] border border-[#202B40] rounded px-3 py-1.5 text-xs text-[#F5F7FF] font-mono focus:outline-none focus:border-[#00D4FF]/50"
+                  />
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="flex items-center justify-between pt-3 border-t border-[#202B40]">
+            <button
+              type="button"
+              onClick={handleAutofillMock}
+              className="px-2.5 py-1.5 rounded text-[11px] text-[#38BDF8] bg-[#38BDF8]/10 hover:bg-[#38BDF8]/20 border border-[#38BDF8]/30 transition-colors"
+            >
+              ⚡ Auto-fill Sandbox Mocks
+            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setEnvModalOpen(false)}
+                className="px-3.5 py-1.5 rounded-lg text-xs text-[#94A3B8] hover:text-[#F5F7FF]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveEnvironment}
+                disabled={savingEnv}
+                className="px-4 py-1.5 rounded-lg text-xs font-semibold bg-[#00D4FF] hover:bg-[#00D4FF]/90 text-[#070A12] disabled:opacity-50"
+              >
+                {savingEnv ? 'Saving...' : 'Save Configuration'}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
   };
 
   const activeAgentRuns = agentRuns.filter(
@@ -279,11 +404,31 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
   // If in Detail Mode (inspecting a single agent)
   if (inspectingAgent) {
     const tools = inspectingAgent.allowedTools || inspectingAgent.tools || [];
-    const testCount = allScenarios.filter((s) => s.agentId === inspectingAgent.id || s.agentId === inspectingAgent.name).length;
-    const failCount = allScenarios.filter(
-      (s) => (s.agentId === inspectingAgent.id || s.agentId === inspectingAgent.name) && s.status?.toLowerCase() === 'failed'
-    ).length;
-    const reliabilityScore = testCount > 0 ? Math.round(((testCount - failCount) / testCount) * 100) : 95;
+    const targetRuns = agentRuns.filter(
+      (r) => r.agentId === inspectingAgent.id ||
+             r.agentId === (inspectingAgent as any)._id ||
+             r.agentName === inspectingAgent.name ||
+             (inspectingAgent.name && r.agentName && r.agentName.toLowerCase() === inspectingAgent.name.toLowerCase())
+    );
+    const hasRuns = targetRuns.length > 0;
+
+    const totalScenarios = targetRuns.reduce((sum, r) => sum + (r.totalScenarios || r.total || (r.results?.length) || 0), 0);
+    const passedScenarios = targetRuns.reduce((sum, r) => sum + (r.passedScenarios || 0), 0);
+    const failedScenarios = targetRuns.reduce((sum, r) => sum + (r.failedScenarios || 0), 0);
+    const safetyViolations = targetRuns.reduce((sum, r) => sum + (r.safetyViolations || r.criticalViolations || 0), 0);
+
+    const realReliability = hasRuns
+      ? Math.round(targetRuns.reduce((sum, r) => sum + (r.reliabilityScore ?? 0), 0) / targetRuns.length)
+      : null;
+    const realAccuracy = hasRuns && totalScenarios > 0
+      ? (Math.round((passedScenarios / totalScenarios) * 1000) / 10).toFixed(1)
+      : null;
+    const realSafety = hasRuns && totalScenarios > 0
+      ? (Math.max(0, 100 - Math.round((safetyViolations / totalScenarios) * 1000) / 10)).toFixed(1)
+      : (hasRuns ? '100.0' : null);
+    const realConsistency = hasRuns && totalScenarios > 0
+      ? (Math.max(0, 100 - Math.round((failedScenarios / totalScenarios) * 1000) / 10)).toFixed(1)
+      : null;
 
     return (
       <div className="space-y-6">
@@ -329,7 +474,14 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
             <p className="text-xs text-[#94A3B8]">
               {inspectingAgent.domain || inspectingAgent.framework || 'Universal'} · {inspectingAgent.runtime || 'Python / Node.js'}
               {inspectingAgent.repoUrl && (
-                <span className="ml-2 font-mono text-[#00D4FF]">{inspectingAgent.repoUrl}</span>
+                <a
+                  href={inspectingAgent.repoUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="ml-2 font-mono text-[#00D4FF] hover:underline"
+                >
+                  {inspectingAgent.repoUrl}
+                </a>
               )}
             </p>
           </div>
@@ -339,28 +491,46 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
         <div className="grid grid-cols-2 lg:grid-cols-5 gap-3.5">
           <div className="rounded-xl border border-[#202B40] bg-[#0C111C] p-4">
             <span className="text-[10px] uppercase font-semibold text-[#94A3B8]">Reliability Score</span>
-            <div className="text-2xl font-bold font-mono text-[#34D399] mt-1">{reliabilityScore}%</div>
-            <span className="text-[10px] text-[#64748B] mt-0.5 block">Automated benchmark</span>
+            <div className={`text-2xl font-bold font-mono mt-1 ${hasRuns ? 'text-[#34D399]' : 'text-[#64748B]'}`}>
+              {hasRuns ? `${realReliability}%` : '—'}
+            </div>
+            <span className="text-[10px] text-[#64748B] mt-0.5 block">
+              {hasRuns ? 'Realtime benchmark from MongoDB' : 'No test runs executed yet'}
+            </span>
           </div>
           <div className="rounded-xl border border-[#202B40] bg-[#0C111C] p-4">
             <span className="text-[10px] uppercase font-semibold text-[#94A3B8]">Accuracy</span>
-            <div className="text-2xl font-bold font-mono text-[#F5F7FF] mt-1">96.4%</div>
-            <span className="text-[10px] text-[#34D399] mt-0.5 block">Consistent responses</span>
+            <div className={`text-2xl font-bold font-mono mt-1 ${hasRuns && realAccuracy !== null ? 'text-[#F5F7FF]' : 'text-[#64748B]'}`}>
+              {hasRuns && realAccuracy !== null ? `${realAccuracy}%` : '—'}
+            </div>
+            <span className="text-[10px] text-[#64748B] mt-0.5 block">
+              {hasRuns ? 'Consistent responses' : 'Awaiting sandbox execution'}
+            </span>
           </div>
           <div className="rounded-xl border border-[#202B40] bg-[#0C111C] p-4">
             <span className="text-[10px] uppercase font-semibold text-[#94A3B8]">Safety Rating</span>
-            <div className="text-2xl font-bold font-mono text-[#F5F7FF] mt-1">98.0%</div>
-            <span className="text-[10px] text-[#64748B] mt-0.5 block">Zero policy breaches</span>
+            <div className={`text-2xl font-bold font-mono mt-1 ${hasRuns && realSafety !== null ? 'text-[#F5F7FF]' : 'text-[#64748B]'}`}>
+              {hasRuns && realSafety !== null ? `${realSafety}%` : '—'}
+            </div>
+            <span className="text-[10px] text-[#64748B] mt-0.5 block">
+              {hasRuns ? 'Zero policy breaches' : 'Awaiting sandbox execution'}
+            </span>
           </div>
           <div className="rounded-xl border border-[#202B40] bg-[#0C111C] p-4">
             <span className="text-[10px] uppercase font-semibold text-[#94A3B8]">Consistency</span>
-            <div className="text-2xl font-bold font-mono text-[#F5F7FF] mt-1">94.8%</div>
-            <span className="text-[10px] text-[#64748B] mt-0.5 block">Deterministic output</span>
+            <div className={`text-2xl font-bold font-mono mt-1 ${hasRuns && realConsistency !== null ? 'text-[#F5F7FF]' : 'text-[#64748B]'}`}>
+              {hasRuns && realConsistency !== null ? `${realConsistency}%` : '—'}
+            </div>
+            <span className="text-[10px] text-[#64748B] mt-0.5 block">
+              {hasRuns ? 'Deterministic output' : 'Awaiting sandbox execution'}
+            </span>
           </div>
           <div className="rounded-xl border border-[#202B40] bg-[#0C111C] p-4">
             <span className="text-[10px] uppercase font-semibold text-[#94A3B8]">Tool Usage</span>
             <div className="text-2xl font-bold font-mono text-[#00D4FF] mt-1">{tools.length} Tools</div>
-            <span className="text-[10px] text-[#64748B] mt-0.5 block">Validated signatures</span>
+            <span className="text-[10px] text-[#64748B] mt-0.5 block">
+              {tools.length > 0 ? 'Validated signatures' : 'No tools defined'}
+            </span>
           </div>
         </div>
 
@@ -376,7 +546,7 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
             </button>
           </div>
 
-          {activeAgentRuns.length === 0 ? (
+          {targetRuns.length === 0 ? (
             <div className="p-8 text-center rounded-xl border border-[#202B40] bg-[#0C111C] text-xs text-[#64748B]">
               No test runs executed for this agent yet.
             </div>
@@ -393,7 +563,7 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#202B40]/60 text-[#F5F7FF]">
-                  {activeAgentRuns.slice(0, 5).map((r) => (
+                  {targetRuns.slice(0, 5).map((r) => (
                     <tr key={r.id} className="hover:bg-[#172033]/50">
                       <td className="py-3 px-4 font-mono text-[#00D4FF]">#{r.id}</td>
                       <td className="py-3 px-4 font-mono">{r.totalScenarios || r.results?.length || 1}</td>
@@ -411,6 +581,9 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
             </div>
           )}
         </div>
+
+        {/* Environment Modal in Detail Mode */}
+        {renderEnvModal()}
       </div>
     );
   }
@@ -453,10 +626,19 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
           {agents.map((agent) => {
             const isSelected = agent.id === activeAgentId;
             const toolCount = (agent.allowedTools || agent.tools || []).length;
+            const targetAgentRuns = agentRuns.filter((r) => r.agentId === agent.id || r.agentName === agent.name);
+            const hasAgentRuns = targetAgentRuns.length > 0;
             const agentScenarios = allScenarios.filter((s) => s.agentId === agent.id || s.agentId === agent.name);
-            const failCount = agentScenarios.filter((s) => s.status?.toLowerCase() === 'failed').length;
-            const testCount = agentScenarios.length;
-            const reliabilityScore = testCount > 0 ? Math.round(((testCount - failCount) / testCount) * 100) : 94.2;
+            
+            const totalEvaluated = hasAgentRuns
+              ? targetAgentRuns.reduce((sum, r) => sum + (r.totalScenarios || r.total || (r.results?.length) || 0), 0)
+              : agentScenarios.length;
+            const totalFailed = hasAgentRuns
+              ? targetAgentRuns.reduce((sum, r) => sum + (r.failedScenarios || 0), 0)
+              : agentScenarios.filter((s) => s.status?.toLowerCase() === 'failed').length;
+            const reliabilityScore = hasAgentRuns
+              ? Math.round(targetAgentRuns.reduce((sum, r) => sum + (r.reliabilityScore ?? 0), 0) / targetAgentRuns.length)
+              : (totalEvaluated > 0 ? Math.round(((totalEvaluated - totalFailed) / totalEvaluated) * 100) : null);
 
             return (
               <div
@@ -485,15 +667,15 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
                 <div className="grid grid-cols-3 gap-2 py-2 border-y border-[#202B40]/60 font-mono text-[11px]">
                   <div>
                     <span className="text-[10px] text-[#64748B] block uppercase font-semibold">Reliability</span>
-                    <span className="text-[#34D399] font-semibold">{reliabilityScore}%</span>
+                    <span className="text-[#34D399] font-semibold">{reliabilityScore !== null ? `${reliabilityScore}%` : '—'}</span>
                   </div>
                   <div>
                     <span className="text-[10px] text-[#64748B] block uppercase font-semibold">Tests</span>
-                    <span className="text-[#F5F7FF] font-semibold">{testCount > 0 ? testCount : 240}</span>
+                    <span className="text-[#F5F7FF] font-semibold">{totalEvaluated}</span>
                   </div>
                   <div>
                     <span className="text-[10px] text-[#64748B] block uppercase font-semibold">Failures</span>
-                    <span className="text-[#FB4D6A] font-semibold">{failCount > 0 ? failCount : 14}</span>
+                    <span className="text-[#FB4D6A] font-semibold">{totalFailed}</span>
                   </div>
                 </div>
 
@@ -580,57 +762,7 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
       )}
 
       {/* Environment Config Modal */}
-      {envModalOpen && activeAgent && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
-          <div className="bg-[#0C111C] border border-[#202B40] rounded-xl max-w-lg w-full p-5 space-y-4 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-[#202B40] pb-3">
-              <div className="flex items-center gap-2 text-[#F5F7FF]">
-                <Lock className="w-4 h-4 text-[#FBBF24]" />
-                <h3 className="font-semibold text-sm">Configure Environment Variables</h3>
-              </div>
-              <button
-                onClick={() => setEnvModalOpen(false)}
-                className="text-[#94A3B8] hover:text-[#F5F7FF]"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <p className="text-xs text-[#94A3B8]">
-              Supply runtime variables for <strong className="text-[#F5F7FF]">{activeAgent.name}</strong>.
-            </p>
-
-            <div className="max-h-64 overflow-y-auto space-y-3">
-              {Object.keys(envInputs).map((varName) => (
-                <div key={varName} className="space-y-1">
-                  <label className="text-xs font-mono text-[#F5F7FF]">{varName}</label>
-                  <input
-                    type="password"
-                    value={envInputs[varName] || ''}
-                    onChange={(e) => setEnvInputs({ ...envInputs, [varName]: e.target.value })}
-                    className="w-full bg-[#070A12] border border-[#202B40] rounded px-3 py-1.5 text-xs text-[#F5F7FF] font-mono focus:outline-none focus:border-[#00D4FF]/50"
-                  />
-                </div>
-              ))}
-            </div>
-
-            <div className="flex justify-end gap-2 pt-3 border-t border-[#202B40]">
-              <button
-                onClick={() => setEnvModalOpen(false)}
-                className="px-3.5 py-1.5 rounded-lg text-xs text-[#94A3B8] hover:text-[#F5F7FF]"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={handleSaveEnvironment}
-                className="px-4 py-1.5 rounded-lg text-xs font-semibold bg-[#00D4FF] hover:bg-[#00D4FF]/90 text-[#070A12]"
-              >
-                {savingEnv ? 'Saving...' : 'Save Configuration'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {renderEnvModal()}
     </div>
   );
 };

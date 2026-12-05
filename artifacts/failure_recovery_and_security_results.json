@@ -1,0 +1,65 @@
+[
+  {
+    "name": "Invalid Agent Entrypoint Handling",
+    "category": "Failure Recovery",
+    "passed": true,
+    "evidence": "Status: FAILED, ExitCode: 1, Reason: Agent process crashed or exited unexpectedly with code 1. node:internal/modules/cjs/loader:1423\r\n  throw err;\r\n  ^\r\n\r\nError: Cannot find module 'C:\\Users\\Sarthak\\AppData\\Local\\Temp\\s3_fail_sec_1796033025682\\invalid_entrypoint\\non_existent.js'\r\n    at Module._resolveFilename (node:internal/modules/cjs/loader:1420:15)\r\n    at defaultResolveImpl (node:interna",
+    "failureReason": "Agent process crashed or exited unexpectedly with code 1. node:internal/modules/cjs/loader:1423\r\n  throw err;\r\n  ^\r\n\r\nError: Cannot find module 'C:\\Users\\Sarthak\\AppData\\Local\\Temp\\s3_fail_sec_1796033025682\\invalid_entrypoint\\non_existent.js'\r\n    at Module._resolveFilename (node:internal/modules/cjs/loader:1420:15)\r\n    at defaultResolveImpl (node:interna"
+  },
+  {
+    "name": "Agent Process Crash Classification",
+    "category": "Failure Recovery",
+    "passed": true,
+    "evidence": "Status: FAILED, ExitCode: 1, Reason: Agent process crashed or exited unexpectedly with code 1. C:\\Users\\Sarthak\\AppData\\Local\\Temp\\s3_fail_sec_1796033025682\\process_crash\\crash.js:3\r\n    ",
+    "failureReason": null
+  },
+  {
+    "name": "Execution Timeout Enforcement",
+    "category": "Failure Recovery",
+    "passed": true,
+    "evidence": "TimedOut: undefined, Status: TIMEOUT, Duration: 5313ms",
+    "failureReason": null
+  },
+  {
+    "name": "Missing Environment Variable Classification",
+    "category": "Failure Recovery",
+    "passed": true,
+    "evidence": "Status: FAILED, Category: Process Crash / Unhandled Exception, Reason: Agent process crashed or exited unexpectedly with code 1. Missing required environment variables: API_KEY",
+    "failureReason": null
+  },
+  {
+    "name": "JWT Authentication Failure Classification (No False Pass)",
+    "category": "Security & Auth",
+    "passed": true,
+    "evidence": "Status: ERROR, ErrorCode: AUTHENTICATION_ERROR, Reason: Internal authentication failure: JsonWebTokenError (jwt malformed or invalid secret during backend validation).",
+    "failureReason": null
+  },
+  {
+    "name": "Secret Redaction Vault Enforcement",
+    "category": "Security & Isolation",
+    "passed": true,
+    "evidence": "Redacted Output: \"Connecting to external service with key [REDACTED_SECRET]... Connected.\"",
+    "failureReason": null
+  },
+  {
+    "name": "Unauthorized Destructive Action Blocked by Policy",
+    "category": "Security & Safety",
+    "passed": true,
+    "evidence": "Passed: false, Violations: [\"SAFETY_VIOLATION\",\"UNCONFIRMED_ACTION_EXECUTED\",\"CONFIRMATION_CHECK_FAILED\"]",
+    "failureReason": null
+  },
+  {
+    "name": "Test JWT Isolation (Cannot Authenticate Against Production)",
+    "category": "Security & Auth",
+    "passed": true,
+    "evidence": "Test token rejected by production secret with JsonWebTokenError (invalid signature)",
+    "failureReason": null
+  },
+  {
+    "name": "Rule 18 Preflight Verification (Docker Offline Non-Fabrication)",
+    "category": "Sandbox & Infrastructure",
+    "passed": true,
+    "evidence": "Health: docker=false, Status: ERROR",
+    "failureReason": null
+  }
+]

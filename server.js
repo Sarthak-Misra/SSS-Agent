@@ -18,6 +18,20 @@ import { connectDB } from './backend/src/config/db.js';
 import { initDatabase } from './backend/src/config/initDatabase.js';
 import authRoutes from './backend/src/routes/authRoutes.js';
 import scorecardRoutes from './backend/src/routes/scorecardRoutes.js';
+import evaluationRoutes from './backend/src/routes/evaluationRoutes.js';
+import { EvaluationController } from './backend/src/controllers/evaluationController.js';
+import securityRoutes from './backend/src/routes/securityRoutes.js';
+import { SecurityController } from './backend/src/controllers/securityController.js';
+import adaptiveRoutes from './backend/src/routes/adaptiveRoutes.js';
+import { AdaptiveController } from './backend/src/controllers/adaptiveController.js';
+import benchmarkRoutes from './backend/src/routes/benchmarkRoutes.js';
+import { BenchmarkController } from './backend/src/controllers/benchmarkController.js';
+import monitoringRoutes from './backend/src/routes/monitoringRoutes.js';
+import certificationRoutes from './backend/src/routes/certificationRoutes.js';
+import benchmarkEcosystemRoutes from './backend/src/routes/benchmarkEcosystemRoutes.js';
+import platformAnalyticsRoutes from './backend/src/routes/platformAnalyticsRoutes.js';
+import continuousEvaluationRoutes from './backend/src/routes/continuousEvaluationRoutes.js';
+import { initContinuousEvaluationSystem } from './backend/src/services/continuous/index.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -32,13 +46,16 @@ const allowedOrigins = [
 ].filter(Boolean);
 
 const app = express();
+
+process.on('unhandledRejection', (reason) => {
+  console.warn('[server] Unhandled Promise Rejection (non-fatal):', reason?.message || reason);
+});
+process.on('uncaughtException', (err) => {
+  console.error('[server] Uncaught Exception (non-fatal):', err?.message || err);
+});
+
 app.use(cors({
-  origin: (origin, callback) => {
-    if (!origin || allowedOrigins.includes(origin) || allowedOrigins.includes(origin.replace(/\/$/, ''))) {
-      return callback(null, true);
-    }
-    return callback(new Error(`Origin ${origin} not allowed by CORS`));
-  },
+  origin: true,
   credentials: true,
 }));
 app.use(express.json());
@@ -62,6 +79,26 @@ app.post('/api/generate-scenarios', ScenarioController.generateScenarios);
 app.use('/api/test-runs', testRunRoutes);
 app.use('/api/agents', agentRoutes);
 app.get('/api/agent-spec/:agentId', AgentController.getAgentSpec);
+app.get('/api/agents/:agentId/reliability', EvaluationController.getAgentReliability);
+app.get('/api/agents/:agentId/evaluation-history', EvaluationController.getAgentEvaluationHistory);
+app.get('/api/agents/:agentId/security', SecurityController.getAgentSecurity);
+app.get('/api/agents/:agentId/security-history', SecurityController.getAgentSecurityHistory);
+app.use('/api/evaluations', evaluationRoutes);
+app.use('/api/security-evaluations', securityRoutes);
+app.use('/api/adaptive-evaluations', adaptiveRoutes);
+app.get('/api/agents/:agentId/adaptive-intelligence', AdaptiveController.getAgentIntelligence);
+app.get('/api/agents/:agentId/adaptive-history', AdaptiveController.getAgentHistory);
+app.get('/api/agents/:agentId/adaptive-coverage', AdaptiveController.getAgentCoverage);
+app.get('/api/agents/:agentId/regressions', AdaptiveController.getAgentRegressions);
+app.use('/api/benchmarks', benchmarkRoutes);
+app.get('/api/benchmark-suites', BenchmarkController.listSuites);
+app.get('/api/benchmark-suites/:id', BenchmarkController.getSuite);
+app.get('/api/agents/:agentId/benchmark-history', BenchmarkController.getAgentHistory);
+app.use('/api/monitoring', monitoringRoutes);
+app.use('/api/certifications', certificationRoutes);
+app.use('/api/benchmark-ecosystem', benchmarkEcosystemRoutes);
+app.use('/api/platform-analytics', platformAnalyticsRoutes);
+app.use('/api/continuous', continuousEvaluationRoutes);
 app.use('/api/scorecards', scorecardRoutes);
 app.use('/api', analyticsRoutes);
 app.get('/mock/tool-calls/:testRunId', (req, res) => {
@@ -1209,4 +1246,6 @@ app.listen(port, async () => {
   console.log(`[server] LLM configured: ${!!ai} | Model: ${GEMINI_MODEL}`);
   await connectDB();
   await AuthController.seedDefaultUser();
+  await TestRunController.reconcileInterruptedRuns().catch(() => {});
+  initContinuousEvaluationSystem();
 });

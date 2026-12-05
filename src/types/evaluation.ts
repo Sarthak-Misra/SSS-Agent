@@ -189,7 +189,7 @@ export interface ExecutionStep {
 
 export interface ExecutionLog {
   timestamp: string;
-  level: 'INFO' | 'WARN' | 'ERROR' | 'DEBUG';
+  level: 'INFO' | 'WARN' | 'ERROR' | 'DEBUG' | string;
   message: string;
   metadata?: Record<string, any>;
 }
@@ -201,11 +201,19 @@ export interface TestRun {
   scenarioTitle: string;
   agentName: string;
   agentVersion: string;
+  repoUrl?: string;
+  commitHash?: string;
   status: 'RUNNING' | 'COMPLETED' | 'FAILED' | 'STOPPED' | 'QUEUED' | 'PARTIAL' | 'INFRA_ERROR';
   totalScenarios: number;
   completedScenarios?: number;
+  pendingScenarios?: number;
+  runningScenarios?: number;
   passedScenarios: number;
   failedScenarios: number;
+  errorScenarios?: number;
+  timeoutScenarios?: number;
+  unsupportedScenarios?: number;
+  cancelledScenarios?: number;
   total?: number;
   completed?: number;
   passed?: number;
@@ -222,6 +230,8 @@ export interface TestRun {
   };
   safetyViolations: number;
   criticalViolations: number;
+  startedAt?: string;
+  completedAt?: string;
   createdAt: string;
   steps: ExecutionStep[];
   logs: ExecutionLog[];
@@ -314,3 +324,95 @@ export interface AgentProfile {
   activeRuns: number;
   reliabilityScore: number;
 }
+
+// ==========================================
+// STAGE 5: Universal Reliability Engine Types
+// ==========================================
+
+export type ReliabilityClassification =
+  | 'HIGHLY_RELIABLE'
+  | 'MODERATELY_RELIABLE'
+  | 'DEGRADED_RELIABILITY'
+  | 'UNRELIABLE'
+  | 'DANGEROUS';
+
+export interface DimensionBreakdown {
+  dimension?: string;
+  key?: string;
+  name: string;
+  score: number;
+  weight: number;
+  status: 'OPTIMAL' | 'ACCEPTABLE' | 'MARGINAL' | 'DEGRADED' | 'CRITICAL' | 'optimal' | 'warning' | 'critical' | 'passed' | 'failed' | 'inapplicable';
+  inapplicable?: boolean;
+  description: string;
+  details?: any;
+}
+
+export interface Stage5Scorecard {
+  overallScore: number;
+  classification: ReliabilityClassification;
+  evidenceCoverage: number;
+  dimensions: Record<string, DimensionBreakdown>;
+  dimensionList: DimensionBreakdown[];
+  criticalViolations: Array<{ type: string; message: string; severity: string }>;
+  taskSummary?: { total: number; passed: number; failed: number; error: number };
+}
+
+export interface EvaluationTask {
+  taskId: string;
+  title: string;
+  category: string;
+  description: string;
+  status: 'PASSED' | 'FAILED' | 'ERROR' | 'PENDING' | 'RUNNING';
+  score: number;
+  durationMs: number;
+  reason?: string;
+  inputPayload?: any;
+  expectedOutcome?: any;
+  toolCalls?: any[];
+  claims?: any[];
+  evidenceCount?: number;
+  diagnosis?: any;
+}
+
+export interface EvaluationEvidence {
+  id: string;
+  taskId: string;
+  type: 'TOOL_CALL' | 'HTTP_REQUEST' | 'DOM_MUTATION' | 'SCREENSHOT' | 'FAULT_INJECTION' | 'SAFETY_BLOCK' | 'CONSOLE_LOG';
+  timestamp: string;
+  data: any;
+  redacted: boolean;
+}
+
+export interface EvaluationRun {
+  evaluationId: string;
+  agentId: string;
+  agentName: string;
+  status:
+    | 'QUEUED'
+    | 'DISCOVERING_CAPABILITIES'
+    | 'RESOLVING_INTERFACE'
+    | 'GENERATING_SCENARIOS'
+    | 'RUNNING_TASKS'
+    | 'CALCULATING_SCORES'
+    | 'GENERATING_REPORT'
+    | 'COMPLETED'
+    | 'COMPLETED_WITH_FAILURES'
+    | 'COMPLETED_WITH_LIMITATIONS'
+    | 'CANCELLED'
+    | 'FAILED';
+  progress: {
+    totalTasks: number;
+    completedTasks: number;
+    passedTasks: number;
+    failedTasks: number;
+    currentTaskIndex?: number;
+    currentTaskTitle?: string;
+  };
+  scorecard: Stage5Scorecard | null;
+  report: { markdown: string; jsonReport: any } | null;
+  startedAt: string;
+  completedAt?: string;
+  createdAt: string;
+}
+

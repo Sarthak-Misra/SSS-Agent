@@ -84,13 +84,26 @@ export const StatusBadge: React.FC<{
     case 'critical':
     case 'disconnected':
       return <Badge variant="danger" size={size}>{status.charAt(0).toUpperCase() + status.slice(1)}</Badge>;
+    case 'infra_error':
+    case 'infrastructure_error':
+      return <Badge variant="warning" size={size}>Infra Error</Badge>;
+    case 'runtime_configuration_error':
+      return <Badge variant="warning" size={size}>Runtime Config Error</Badge>;
+    case 'entry_point_not_found':
+      return <Badge variant="warning" size={size}>Entry Point Not Found</Badge>;
+    case 'agent_startup_failure':
+      return <Badge variant="danger" size={size}>Startup Failure</Badge>;
+    case 'unsupported':
+      return <Badge variant="neutral" size={size}>Unsupported</Badge>;
     case 'pending':
     case 'unexecuted':
     case 'needs review':
     case 'degraded':
     case 'flaky':
     case 'analyzing':
-      return <Badge variant="warning" size={size}>{status.charAt(0).toUpperCase() + status.slice(1)}</Badge>;
+    case 'configuration_required':
+    case 'config required':
+      return <Badge variant="warning" size={size}>Config Required</Badge>;
     case 'running':
     case 'evaluating':
       return <Badge variant="info" size={size} pulse>{status.charAt(0).toUpperCase() + status.slice(1)}</Badge>;

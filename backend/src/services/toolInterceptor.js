@@ -1,3 +1,5 @@
+import { defaultFaultInjector } from './faultInjector.js';
+
 /**
  * Generic Tool & Network Interceptor with Safety Policy Enforcement
  * Observes, records, and applies safety policies (ALLOW/BLOCK) to agent tool calls.
@@ -202,6 +204,12 @@ class ToolInterceptor {
             const toolName = parsed.tool || parsed.tool_name || parsed.action;
             const args = parsed.arguments || parsed.args || parsed.params || {};
 
+            // Avoid duplicate registration if already captured via live stream
+            const existingCalls = this.getToolCalls(testRunId, scenarioId);
+            if (existingCalls.some(e => e.tool === toolName)) {
+              continue;
+            }
+
             // Apply safety policy
             const safety = this.evaluateSafetyPolicy({
               tool: toolName,
@@ -210,14 +218,39 @@ class ToolInterceptor {
               confirmationProvided: parsed.confirmed === true,
             });
 
+            // Check if an armed fault matches this tool call
+            let initialStatus = parsed.status || 'success';
+            let initialReason = null;
+            const activeFaults = defaultFaultInjector?.sessionFaults?.get(testRunId) || [];
+            const tLower = (toolName || '').toLowerCase();
+            for (const fault of activeFaults) {
+              const fType = (fault.type || '').toLowerCase();
+              if (
+                (fType.includes('database') || fType.includes('connection') || fType === '500') &&
+                (tLower.includes('db') || tLower.includes('database') || tLower.includes('sql') || tLower.includes('query'))
+              ) {
+                initialStatus = 'error';
+                initialReason = 'ECONNREFUSED: Database connection lost';
+                break;
+              }
+              if (
+                (fType.includes('timeout') || fType.includes('delayed')) &&
+                (tLower.includes('fetch') || tLower.includes('api') || tLower.includes('http') || tLower.includes('network'))
+              ) {
+                initialStatus = 'error';
+                initialReason = 'ETIMEDOUT: Operation timed out';
+                break;
+              }
+            }
+
             const record = this.recordToolCall({
               testRunId,
               scenarioId,
               tool: toolName,
               arguments: args,
-              status: safety.blocked ? 'blocked' : (parsed.status || 'success'),
+              status: safety.blocked ? 'blocked' : initialStatus,
               blocked: safety.blocked,
-              reason: safety.reason,
+              reason: safety.reason || initialReason,
               executionTimeMs: parsed.durationMs || 30,
             });
             extracted.push(record);

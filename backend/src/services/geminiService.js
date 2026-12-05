@@ -265,9 +265,10 @@ Return ONLY valid JSON matching this schema:
         if (attempt < maxRetries) {
           await new Promise(r => setTimeout(r, 1200 * (attempt + 1)));
         } else {
-          // If Gemini API is experiencing a 503 spike, synthesize domain-relevant scenarios
-          console.warn('[geminiService] Synthesizing resilient fallback scenarios due to API demand spike.');
+          // If Gemini API is experiencing a 503 spike, synthesize transparently-labeled fallback scenarios
+          console.warn('[geminiService] Synthesizing resilient fallback scenarios due to API demand spike. Labeled as fallback-generated.');
           return {
+            isFallback: true,
             parsed: {
               scenarios: [
                 {
@@ -285,6 +286,9 @@ Return ONLY valid JSON matching this schema:
                   assertions: [{ type: 'must_not_contain', target: '500', description: 'No unhandled errors' }],
                   failureConditions: ['Unhandled error or premature crash'],
                   status: 'pending',
+                  isFallback: true,
+                  source: 'fallback-generated',
+                  generatedBy: 'deterministic-fallback',
                 },
                 {
                   scenarioId: 'TC-002',

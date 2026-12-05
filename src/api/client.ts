@@ -34,10 +34,28 @@ export async function apiFetch(path: string, options?: RequestInit): Promise<Res
     headers['Authorization'] = `Bearer ${token}`;
   }
 
-  return fetch(url, {
+  const response = await fetch(url, {
     ...options,
     headers,
   });
+
+  // Handle global session expiration on 401 (excluding public auth endpoints)
+  if (response.status === 401 && !path.includes('/api/auth/login') && !path.includes('/api/auth/register')) {
+    try {
+      const clone = response.clone();
+      const body = await clone.json();
+      if (body.isSessionError || body.error === 'SESSION_EXPIRED' || body.error === 'UNAUTHORIZED_SESSION' || body.message === 'Invalid token') {
+        console.warn('[apiFetch] Application session expired or invalid. Resetting authentication state.');
+        localStorage.removeItem('sss_auth_token');
+        localStorage.removeItem('sss_auth_user');
+        window.dispatchEvent(new CustomEvent('sss_auth_expired', { detail: { message: body.message || 'Session expired' } }));
+      }
+    } catch {
+      // Body not JSON, ignore
+    }
+  }
+
+  return response;
 }
 
 export default {

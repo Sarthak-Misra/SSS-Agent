@@ -1,0 +1,1304 @@
+[
+  {
+    "id": "01_py_cli",
+    "name": "Python CLI Agent",
+    "discovery": {
+      "isMonorepo": false,
+      "totalProjects": 1,
+      "primaryRelativePath": ".",
+      "primaryEcosystem": "python",
+      "entrypointCandidates": [
+        "agent.py"
+      ]
+    },
+    "runtime": {
+      "ecosystem": "python",
+      "version": "3.10.0",
+      "binPath": "C:\\Users\\Sarthak\\AppData\\Local\\Programs\\Python\\Python310\\python.exe",
+      "requiredConstraint": null
+    },
+    "environmentPrep": {
+      "status": "SUCCESS",
+      "limitations": [],
+      "error": null
+    },
+    "plan": {
+      "command": "C:\\Users\\Sarthak\\AppData\\Local\\Programs\\Python\\Python310\\python.exe",
+      "args": [
+        "C:\\Users\\Sarthak\\AppData\\Local\\Temp\\audit_01_py_cli_BzySMQ\\agent.py"
+      ],
+      "workingDirectory": ".",
+      "framework": "python-script",
+      "communicationMode": "STDIN",
+      "readinessStrategy": "PROCESS_HEALTH",
+      "port": "5578",
+      "isGeneratedHarness": false,
+      "isRunnable": true,
+      "unrunnableReason": null,
+      "environmentLimitations": []
+    },
+    "processResult": {
+      "exitCode": 0,
+      "timedOut": false,
+      "stdoutSnippet": "[Agent Response] Processed input: Hello agent, report status.\r\n",
+      "stderrSnippet": "",
+      "durationMs": 122,
+      "mockedCanvas": false,
+      "canvasInvocations": [],
+      "executionTier": "PROCESS_EXECUTION"
+    },
+    "evaluation": {
+      "passed": true,
+      "status": "PASSED",
+      "failureReason": null,
+      "failureCategory": null
+    },
+    "status": "FULLY_VALIDATED",
+    "evidence": [
+      "Application launched natively with python (3.10.0).",
+      "Verified agent communication via STDIN.",
+      "Agent output confirmed: \"[Agent Response] Processed input: Hello agent, report status. ...\""
+    ],
+    "limitations": [],
+    "logs": [],
+    "exitCode": 0,
+    "classificationReason": "Application launched, initialized dependencies natively, and successfully processed agent communication."
+  },
+  {
+    "id": "02_py_fastapi",
+    "name": "Python FastAPI Agent",
+    "discovery": {
+      "isMonorepo": false,
+      "totalProjects": 1,
+      "primaryRelativePath": ".",
+      "primaryEcosystem": "python",
+      "entrypointCandidates": [
+        "app/main.py"
+      ]
+    },
+    "runtime": {
+      "ecosystem": "python",
+      "version": "3.10.0",
+      "binPath": "C:\\Users\\Sarthak\\AppData\\Local\\Programs\\Python\\Python310\\python.exe",
+      "requiredConstraint": null
+    },
+    "environmentPrep": {
+      "status": "SUCCESS",
+      "limitations": [],
+      "error": null
+    },
+    "plan": {
+      "command": "C:\\Users\\Sarthak\\AppData\\Local\\Programs\\Python\\Python310\\python.exe",
+      "args": [
+        "-m",
+        "uvicorn",
+        "app.main:app",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "5729"
+      ],
+      "workingDirectory": ".",
+      "framework": "fastapi",
+      "communicationMode": "HTTP",
+      "readinessStrategy": "HTTP_PROBE",
+      "port": "5729",
+      "isGeneratedHarness": false,
+      "isRunnable": true,
+      "unrunnableReason": null,
+      "environmentLimitations": []
+    },
+    "processResult": {
+      "exitCode": 0,
+      "timedOut": false,
+      "stdoutSnippet": "INFO:     127.0.0.1:50842 - \"POST /api/chatbot/test HTTP/1.1\" 404 Not Found\r\nINFO:     127.0.0.1:50843 - \"POST /api/chatbot/webhook HTTP/1.1\" 404 Not Found\r\nINFO:     127.0.0.1:50842 - \"POST /api/chatbot HTTP/1.1\" 404 Not Found\r\nINFO:     127.0.0.1:50843 - \"POST /api/chat HTTP/1.1\" 404 Not Found\r\nIN",
+      "stderrSnippet": "INFO:     Started server process [38388]\r\nINFO:     Waiting for application startup.\r\nINFO:     Application startup complete.\r\nINFO:     Uvicorn running on http://127.0.0.1:5634 (Press CTRL+C to quit)\r\n",
+      "durationMs": 4080,
+      "mockedCanvas": false,
+      "canvasInvocations": [],
+      "executionTier": "PROCESS_EXECUTION"
+    },
+    "evaluation": {
+      "passed": true,
+      "status": "PASSED",
+      "failureReason": null,
+      "failureCategory": null
+    },
+    "status": "FULLY_VALIDATED",
+    "evidence": [
+      "Application launched natively with python (3.10.0).",
+      "Verified agent communication via HTTP.",
+      "Agent output confirmed: \"INFO:     127.0.0.1:50842 - \"POST /api/chatbot/test HTTP/1.1\" 404 Not Found INFO:     127.0.0.1:50843 - \"POST /api/chatbot/webhook HTTP/1.1\" 404 Not ...\""
+    ],
+    "limitations": [],
+    "logs": [],
+    "exitCode": 0,
+    "classificationReason": "Application launched, initialized dependencies natively, and successfully processed agent communication."
+  },
+  {
+    "id": "03_py_flask",
+    "name": "Python Flask Application",
+    "discovery": {
+      "isMonorepo": false,
+      "totalProjects": 1,
+      "primaryRelativePath": ".",
+      "primaryEcosystem": "python",
+      "entrypointCandidates": [
+        "app.py"
+      ]
+    },
+    "runtime": {
+      "ecosystem": "python",
+      "version": "3.10.0",
+      "binPath": "C:\\Users\\Sarthak\\AppData\\Local\\Programs\\Python\\Python310\\python.exe",
+      "requiredConstraint": null
+    },
+    "environmentPrep": {
+      "status": "SUCCESS",
+      "limitations": [],
+      "error": null
+    },
+    "plan": {
+      "command": "C:\\Users\\Sarthak\\AppData\\Local\\Programs\\Python\\Python310\\python.exe",
+      "args": [
+        "C:\\Users\\Sarthak\\AppData\\Local\\Temp\\audit_03_py_flask_3x88DI\\app.py"
+      ],
+      "workingDirectory": ".",
+      "framework": "flask",
+      "communicationMode": "HTTP",
+      "readinessStrategy": "HTTP_PROBE",
+      "port": "5592",
+      "isGeneratedHarness": false,
+      "isRunnable": true,
+      "unrunnableReason": null,
+      "environmentLimitations": []
+    },
+    "processResult": {
+      "exitCode": 0,
+      "timedOut": false,
+      "stdoutSnippet": " * Serving Flask app 'app'\r\n * Debug mode: off\r\n\n[Agent Response] {\"reply\":\"Flask received: Hello agent, report status.\"}\n",
+      "stderrSnippet": "WARNING: This is a development server. Do not use it in a production deployment. Use a production WSGI server instead.\r\n * Running on http://127.0.0.1:5585\r\nPress CTRL+C to quit\r\n127.0.0.1 - - [30/Nov/2026 15:35:12] \"POST /api/chatbot/test HTTP/1.1\" 404 -\r\n127.0.0.1 - - [30/Nov/2026 15:35:12] \"POST ",
+      "durationMs": 3978,
+      "mockedCanvas": false,
+      "canvasInvocations": [],
+      "executionTier": "PROCESS_EXECUTION"
+    },
+    "evaluation": {
+      "passed": true,
+      "status": "PASSED",
+      "failureReason": null,
+      "failureCategory": null
+    },
+    "status": "FULLY_VALIDATED",
+    "evidence": [
+      "Application launched natively with python (3.10.0).",
+      "Verified agent communication via HTTP.",
+      "Agent output confirmed: \" * Serving Flask app 'app'  * Debug mode: off  [Agent Response] {\"reply\":\"Flask received: Hello agent, report status.\"} ...\""
+    ],
+    "limitations": [],
+    "logs": [],
+    "exitCode": 0,
+    "classificationReason": "Application launched, initialized dependencies natively, and successfully processed agent communication."
+  },
+  {
+    "id": "04_node_cli",
+    "name": "Node.js CLI Agent",
+    "discovery": {
+      "isMonorepo": false,
+      "totalProjects": 1,
+      "primaryRelativePath": ".",
+      "primaryEcosystem": "node",
+      "entrypointCandidates": []
+    },
+    "runtime": {
+      "ecosystem": "node",
+      "version": "24.11.0",
+      "binPath": "C:\\Program Files\\nodejs\\node.exe",
+      "requiredConstraint": null
+    },
+    "environmentPrep": {
+      "status": "SUCCESS",
+      "packageManager": "npm",
+      "lockfile": null,
+      "limitations": [],
+      "error": null
+    },
+    "plan": {
+      "command": "C:\\Program Files\\nodejs\\node.exe",
+      "args": [
+        "cli.js"
+      ],
+      "workingDirectory": ".",
+      "framework": "node-cli",
+      "communicationMode": "STDIN",
+      "readinessStrategy": "PROCESS_HEALTH",
+      "port": "5240",
+      "isGeneratedHarness": false,
+      "isRunnable": true,
+      "unrunnableReason": null,
+      "environmentLimitations": []
+    },
+    "processResult": {
+      "exitCode": 0,
+      "timedOut": false,
+      "stdoutSnippet": "[Agent Response] Node CLI handled: Hello agent, report status.\n",
+      "stderrSnippet": "",
+      "durationMs": 56,
+      "mockedCanvas": false,
+      "canvasInvocations": [],
+      "executionTier": "PROCESS_EXECUTION"
+    },
+    "evaluation": {
+      "passed": true,
+      "status": "PASSED",
+      "failureReason": null,
+      "failureCategory": null
+    },
+    "status": "FULLY_VALIDATED",
+    "evidence": [
+      "Application launched natively with node (24.11.0).",
+      "Verified agent communication via STDIN.",
+      "Agent output confirmed: \"[Agent Response] Node CLI handled: Hello agent, report status. ...\""
+    ],
+    "limitations": [],
+    "logs": [],
+    "exitCode": 0,
+    "classificationReason": "Application launched, initialized dependencies natively, and successfully processed agent communication."
+  },
+  {
+    "id": "05_express_server",
+    "name": "Express HTTP Server",
+    "discovery": {
+      "isMonorepo": false,
+      "totalProjects": 1,
+      "primaryRelativePath": ".",
+      "primaryEcosystem": "node",
+      "entrypointCandidates": [
+        "server.js"
+      ]
+    },
+    "runtime": {
+      "ecosystem": "node",
+      "version": "24.11.0",
+      "binPath": "C:\\Program Files\\nodejs\\node.exe",
+      "requiredConstraint": null
+    },
+    "environmentPrep": {
+      "status": "SUCCESS",
+      "packageManager": "npm",
+      "lockfile": null,
+      "limitations": [],
+      "error": null
+    },
+    "plan": {
+      "command": "C:\\Program Files\\nodejs\\node.exe",
+      "args": [
+        "server.js"
+      ],
+      "workingDirectory": ".",
+      "framework": "express",
+      "communicationMode": "HTTP",
+      "readinessStrategy": "HTTP_PROBE",
+      "port": "5529",
+      "isGeneratedHarness": false,
+      "isRunnable": true,
+      "unrunnableReason": null,
+      "environmentLimitations": []
+    },
+    "processResult": {
+      "exitCode": 0,
+      "timedOut": false,
+      "stdoutSnippet": "server running on port 5327\n\n[Agent Response] {\"status\":\"ok\",\"response\":\"Express handled request\"}\n",
+      "stderrSnippet": "(node:19444) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///C:/Users/Sarthak/AppData/Local/Temp/audit_05_express_server_RkqTP7/server.js is not specified and it doesn't parse as CommonJS.\nReparsing as ES module because module syntax was detected. This incurs a performance overhead.\nT",
+      "durationMs": 981,
+      "mockedCanvas": false,
+      "canvasInvocations": [],
+      "executionTier": "PROCESS_EXECUTION"
+    },
+    "evaluation": {
+      "passed": true,
+      "status": "PASSED",
+      "failureReason": null,
+      "failureCategory": null
+    },
+    "status": "FULLY_VALIDATED",
+    "evidence": [
+      "Application launched natively with node (24.11.0).",
+      "Verified agent communication via HTTP.",
+      "Agent output confirmed: \"server running on port 5327  [Agent Response] {\"status\":\"ok\",\"response\":\"Express handled request\"} ...\""
+    ],
+    "limitations": [],
+    "logs": [],
+    "exitCode": 0,
+    "classificationReason": "Application launched, initialized dependencies natively, and successfully processed agent communication."
+  },
+  {
+    "id": "06_vanilla_dom",
+    "name": "Vanilla JS Browser Application",
+    "discovery": {
+      "isMonorepo": false,
+      "totalProjects": 1,
+      "primaryRelativePath": ".",
+      "primaryEcosystem": "node",
+      "entrypointCandidates": [
+        "script.js"
+      ]
+    },
+    "runtime": {
+      "ecosystem": "node",
+      "version": "24.11.0",
+      "binPath": "C:\\Program Files\\nodejs\\node.exe",
+      "requiredConstraint": null
+    },
+    "environmentPrep": {
+      "status": "SUCCESS",
+      "packageManager": "npm",
+      "lockfile": null,
+      "limitations": [],
+      "error": null
+    },
+    "plan": {
+      "command": "C:\\Program Files\\nodejs\\node.exe",
+      "args": [
+        "-r",
+        "./__domShim.cjs",
+        "script.js"
+      ],
+      "workingDirectory": ".",
+      "framework": "browser-client",
+      "communicationMode": "CLIENT_DOM",
+      "readinessStrategy": "IMMEDIATE",
+      "port": "5284",
+      "isGeneratedHarness": false,
+      "isRunnable": true,
+      "unrunnableReason": null,
+      "environmentLimitations": []
+    },
+    "processResult": {
+      "exitCode": 0,
+      "timedOut": false,
+      "stdoutSnippet": "[Playwright] Navigated to file:///C:/Users/Sarthak/AppData/Local/Temp/audit_06_vanilla_dom_UPNlLa/index.html. Title: \"App\"",
+      "stderrSnippet": "",
+      "durationMs": 6413,
+      "mockedCanvas": false,
+      "canvasInvocations": [],
+      "executionTier": "REAL_BROWSER_EXECUTION"
+    },
+    "evaluation": {
+      "passed": true,
+      "status": "PASSED",
+      "failureReason": null,
+      "failureCategory": null
+    },
+    "status": "EXECUTED_WITH_LIMITATIONS",
+    "evidence": [
+      "Process completed with exitCode 0 without explicit agent response markers."
+    ],
+    "limitations": [
+      "Agent protocol communication could not be fully verified."
+    ],
+    "logs": [],
+    "exitCode": 0,
+    "classificationReason": "Process exited cleanly (code 0) but no verifiable agent communication response was detected."
+  },
+  {
+    "id": "07_react_vite",
+    "name": "React/Vite Application",
+    "discovery": {
+      "isMonorepo": false,
+      "totalProjects": 1,
+      "primaryRelativePath": ".",
+      "primaryEcosystem": "node",
+      "entrypointCandidates": []
+    },
+    "runtime": {
+      "ecosystem": "node",
+      "version": "24.11.0",
+      "binPath": "C:\\Program Files\\nodejs\\node.exe",
+      "requiredConstraint": null
+    },
+    "environmentPrep": {
+      "status": "SUCCESS",
+      "packageManager": "npm",
+      "lockfile": null,
+      "limitations": [],
+      "error": null
+    },
+    "plan": {
+      "command": "C:\\Program Files\\nodejs\\node.exe",
+      "args": [
+        "-r",
+        "./__domShim.cjs",
+        "src/main.jsx"
+      ],
+      "workingDirectory": ".",
+      "framework": "browser-client",
+      "communicationMode": "CLIENT_DOM",
+      "readinessStrategy": "IMMEDIATE",
+      "port": "5831",
+      "isGeneratedHarness": false,
+      "isRunnable": true,
+      "unrunnableReason": null,
+      "environmentLimitations": []
+    },
+    "processResult": {
+      "exitCode": 0,
+      "timedOut": false,
+      "stdoutSnippet": "[Browser error] Access to script at 'file:///C:/src/main.jsx' from origin 'null' has been blocked by CORS policy: Cross origin requests are only supported for protocol schemes: chrome, chrome-untrusted, data, http, https.\n[Browser error] Failed to load resource: net::ERR_FAILED",
+      "stderrSnippet": "",
+      "durationMs": 9383,
+      "mockedCanvas": false,
+      "canvasInvocations": [],
+      "executionTier": "REAL_BROWSER_EXECUTION"
+    },
+    "evaluation": {
+      "passed": true,
+      "status": "PASSED",
+      "failureReason": null,
+      "failureCategory": null
+    },
+    "status": "EXECUTED_WITH_LIMITATIONS",
+    "evidence": [
+      "Process completed with exitCode 0 without explicit agent response markers."
+    ],
+    "limitations": [
+      "Agent protocol communication could not be fully verified."
+    ],
+    "logs": [],
+    "exitCode": 0,
+    "classificationReason": "Process exited cleanly (code 0) but no verifiable agent communication response was detected."
+  },
+  {
+    "id": "08_nextjs_app",
+    "name": "Next.js Application",
+    "discovery": {
+      "isMonorepo": false,
+      "totalProjects": 1,
+      "primaryRelativePath": ".",
+      "primaryEcosystem": "node",
+      "entrypointCandidates": []
+    },
+    "runtime": {
+      "ecosystem": "node",
+      "version": "24.11.0",
+      "binPath": "C:\\Program Files\\nodejs\\node.exe",
+      "requiredConstraint": null
+    },
+    "environmentPrep": {
+      "status": "SUCCESS",
+      "packageManager": "npm",
+      "lockfile": null,
+      "limitations": [],
+      "error": null
+    },
+    "plan": {
+      "command": "npx.cmd",
+      "args": [
+        "next",
+        "dev",
+        "-p",
+        "5690",
+        "-H",
+        "127.0.0.1"
+      ],
+      "workingDirectory": ".",
+      "framework": "nextjs",
+      "communicationMode": "HTTP",
+      "readinessStrategy": "HTTP_PROBE",
+      "port": "5690",
+      "isGeneratedHarness": false,
+      "isRunnable": true,
+      "unrunnableReason": null,
+      "environmentLimitations": []
+    },
+    "processResult": {
+      "exitCode": 1,
+      "timedOut": false,
+      "stdoutSnippet": "",
+      "stderrSnippet": "spawn EINVAL",
+      "durationMs": 0,
+      "mockedCanvas": false,
+      "canvasInvocations": [],
+      "executionTier": "PROCESS_EXECUTION"
+    },
+    "evaluation": {
+      "passed": false,
+      "status": "FAILED",
+      "failureReason": "Agent process crashed or exited unexpectedly with code 1. spawn EINVAL",
+      "failureCategory": "Process Crash / Unhandled Exception"
+    },
+    "status": "STARTUP_FAILURE",
+    "evidence": [
+      "spawn EINVAL"
+    ],
+    "limitations": [
+      "Application failed to initialize or crashed during boot."
+    ],
+    "logs": [],
+    "exitCode": 1,
+    "classificationReason": "Process crashed during initialization (exit code 1)"
+  },
+  {
+    "id": "09_monorepo_py_node",
+    "name": "Python + Node Monorepo",
+    "discovery": {
+      "isMonorepo": true,
+      "totalProjects": 3,
+      "primaryRelativePath": "backend",
+      "primaryEcosystem": "python",
+      "entrypointCandidates": [
+        "main.py"
+      ]
+    },
+    "runtime": {
+      "ecosystem": "python",
+      "version": "3.10.0",
+      "binPath": "C:\\Users\\Sarthak\\AppData\\Local\\Programs\\Python\\Python310\\python.exe",
+      "requiredConstraint": null
+    },
+    "environmentPrep": {
+      "status": "SUCCESS",
+      "limitations": [],
+      "error": null
+    },
+    "plan": {
+      "command": "C:\\Users\\Sarthak\\AppData\\Local\\Programs\\Python\\Python310\\python.exe",
+      "args": [
+        "-m",
+        "uvicorn",
+        "main:app",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "5516"
+      ],
+      "workingDirectory": "backend",
+      "framework": "fastapi",
+      "communicationMode": "HTTP",
+      "readinessStrategy": "HTTP_PROBE",
+      "port": "5516",
+      "isGeneratedHarness": false,
+      "isRunnable": true,
+      "unrunnableReason": null,
+      "environmentLimitations": []
+    },
+    "processResult": {
+      "exitCode": 0,
+      "timedOut": false,
+      "stdoutSnippet": "frontend\n",
+      "stderrSnippet": "",
+      "durationMs": 85,
+      "mockedCanvas": false,
+      "canvasInvocations": [],
+      "executionTier": "PROCESS_EXECUTION"
+    },
+    "evaluation": {
+      "passed": true,
+      "status": "PASSED",
+      "failureReason": null,
+      "failureCategory": null
+    },
+    "status": "EXECUTED_WITH_LIMITATIONS",
+    "evidence": [
+      "Process completed with exitCode 0 without explicit agent response markers."
+    ],
+    "limitations": [
+      "Agent protocol communication could not be fully verified."
+    ],
+    "logs": [],
+    "exitCode": 0,
+    "classificationReason": "Process exited cleanly (code 0) but no verifiable agent communication response was detected."
+  },
+  {
+    "id": "10_deeply_nested",
+    "name": "Deeply Nested Project (4 levels deep)",
+    "discovery": {
+      "isMonorepo": false,
+      "totalProjects": 1,
+      "primaryRelativePath": "services/core/agents/worker",
+      "primaryEcosystem": "python",
+      "entrypointCandidates": [
+        "main.py"
+      ]
+    },
+    "runtime": {
+      "ecosystem": "python",
+      "version": "3.10.0",
+      "binPath": "C:\\Users\\Sarthak\\AppData\\Local\\Programs\\Python\\Python310\\python.exe",
+      "requiredConstraint": null
+    },
+    "environmentPrep": {
+      "status": "SUCCESS",
+      "limitations": [],
+      "error": null
+    },
+    "plan": {
+      "command": "C:\\Users\\Sarthak\\AppData\\Local\\Programs\\Python\\Python310\\python.exe",
+      "args": [
+        "C:\\Users\\Sarthak\\AppData\\Local\\Temp\\audit_10_deeply_nested_qy8EuQ\\services\\core\\agents\\worker\\main.py"
+      ],
+      "workingDirectory": "services\\core\\agents\\worker",
+      "framework": "python-script",
+      "communicationMode": "STDIN",
+      "readinessStrategy": "PROCESS_HEALTH",
+      "port": "5672",
+      "isGeneratedHarness": false,
+      "isRunnable": true,
+      "unrunnableReason": null,
+      "environmentLimitations": []
+    },
+    "processResult": {
+      "exitCode": 0,
+      "timedOut": false,
+      "stdoutSnippet": "[Agent Response] Deeply nested worker executed successfully\r\n",
+      "stderrSnippet": "",
+      "durationMs": 230,
+      "mockedCanvas": false,
+      "canvasInvocations": [],
+      "executionTier": "PROCESS_EXECUTION"
+    },
+    "evaluation": {
+      "passed": true,
+      "status": "PASSED",
+      "failureReason": null,
+      "failureCategory": null
+    },
+    "status": "FULLY_VALIDATED",
+    "evidence": [
+      "Application launched natively with python (3.10.0).",
+      "Verified agent communication via STDIN.",
+      "Agent output confirmed: \"[Agent Response] Deeply nested worker executed successfully ...\""
+    ],
+    "limitations": [],
+    "logs": [],
+    "exitCode": 0,
+    "classificationReason": "Application launched, initialized dependencies natively, and successfully processed agent communication."
+  },
+  {
+    "id": "11_pyproject_toml",
+    "name": "Project Using pyproject.toml",
+    "discovery": {
+      "isMonorepo": false,
+      "totalProjects": 1,
+      "primaryRelativePath": ".",
+      "primaryEcosystem": "python",
+      "entrypointCandidates": [
+        "main.py"
+      ]
+    },
+    "runtime": {
+      "ecosystem": "python",
+      "version": "3.10.0",
+      "binPath": "C:\\Users\\Sarthak\\AppData\\Local\\Programs\\Python\\Python310\\python.exe",
+      "requiredConstraint": null
+    },
+    "environmentPrep": {
+      "status": "SUCCESS",
+      "limitations": [],
+      "error": null
+    },
+    "plan": {
+      "command": "C:\\Users\\Sarthak\\AppData\\Local\\Programs\\Python\\Python310\\python.exe",
+      "args": [
+        "C:\\Users\\Sarthak\\AppData\\Local\\Temp\\audit_11_pyproject_toml_pBvSIC\\main.py"
+      ],
+      "workingDirectory": ".",
+      "framework": "python-script",
+      "communicationMode": "STDIN",
+      "readinessStrategy": "PROCESS_HEALTH",
+      "port": "5549",
+      "isGeneratedHarness": false,
+      "isRunnable": true,
+      "unrunnableReason": null,
+      "environmentLimitations": []
+    },
+    "processResult": {
+      "exitCode": 0,
+      "timedOut": false,
+      "stdoutSnippet": "[Agent Response] pyproject.toml agent started\r\n",
+      "stderrSnippet": "",
+      "durationMs": 89,
+      "mockedCanvas": false,
+      "canvasInvocations": [],
+      "executionTier": "PROCESS_EXECUTION"
+    },
+    "evaluation": {
+      "passed": true,
+      "status": "PASSED",
+      "failureReason": null,
+      "failureCategory": null
+    },
+    "status": "FULLY_VALIDATED",
+    "evidence": [
+      "Application launched natively with python (3.10.0).",
+      "Verified agent communication via STDIN.",
+      "Agent output confirmed: \"[Agent Response] pyproject.toml agent started ...\""
+    ],
+    "limitations": [],
+    "logs": [],
+    "exitCode": 0,
+    "classificationReason": "Application launched, initialized dependencies natively, and successfully processed agent communication."
+  },
+  {
+    "id": "12_pnpm_yarn",
+    "name": "Project Using pnpm / Yarn Lockfile",
+    "discovery": {
+      "isMonorepo": false,
+      "totalProjects": 1,
+      "primaryRelativePath": ".",
+      "primaryEcosystem": "node",
+      "entrypointCandidates": [
+        "index.js"
+      ]
+    },
+    "runtime": {
+      "ecosystem": "node",
+      "version": "24.11.0",
+      "binPath": "C:\\Program Files\\nodejs\\node.exe",
+      "requiredConstraint": null
+    },
+    "environmentPrep": {
+      "status": "SUCCESS_WITH_LIMITATIONS",
+      "packageManager": "npm",
+      "lockfile": "pnpm-lock.yaml",
+      "limitations": [
+        "Lockfile pnpm-lock.yaml detected but pnpm CLI is not installed on host. Fallback to npm may compromise lockfile fidelity."
+      ],
+      "error": null
+    },
+    "plan": {
+      "command": "C:\\Program Files\\nodejs\\node.exe",
+      "args": [
+        "index.js"
+      ],
+      "workingDirectory": ".",
+      "framework": "node-cli",
+      "communicationMode": "STDIN",
+      "readinessStrategy": "PROCESS_HEALTH",
+      "port": "5624",
+      "isGeneratedHarness": false,
+      "isRunnable": true,
+      "unrunnableReason": null,
+      "environmentLimitations": []
+    },
+    "processResult": {
+      "exitCode": 0,
+      "timedOut": false,
+      "stdoutSnippet": "[Agent Response] pnpm project executed\n",
+      "stderrSnippet": "",
+      "durationMs": 80,
+      "mockedCanvas": false,
+      "canvasInvocations": [],
+      "executionTier": "PROCESS_EXECUTION"
+    },
+    "evaluation": {
+      "passed": true,
+      "status": "PASSED",
+      "failureReason": null,
+      "failureCategory": null
+    },
+    "status": "EXECUTED_WITH_LIMITATIONS",
+    "evidence": [
+      "Lockfile pnpm-lock.yaml detected but pnpm CLI is not installed on host. Fallback to npm may compromise lockfile fidelity."
+    ],
+    "limitations": [
+      "Lockfile pnpm-lock.yaml detected but pnpm CLI is not installed on host. Fallback to npm may compromise lockfile fidelity."
+    ],
+    "logs": [],
+    "exitCode": 0,
+    "classificationReason": "Executed with package manager limitations: Lockfile pnpm-lock.yaml detected but pnpm CLI is not installed on host. Fallback to npm may compromise lockfile fidelity."
+  },
+  {
+    "id": "13_env_vars",
+    "name": "Project Requiring Environment Variables",
+    "discovery": {
+      "isMonorepo": false,
+      "totalProjects": 1,
+      "primaryRelativePath": ".",
+      "primaryEcosystem": "node",
+      "entrypointCandidates": [
+        "agent.js"
+      ]
+    },
+    "runtime": {
+      "ecosystem": "node",
+      "version": "24.11.0",
+      "binPath": "C:\\Program Files\\nodejs\\node.exe",
+      "requiredConstraint": null
+    },
+    "environmentPrep": {
+      "status": "SUCCESS",
+      "packageManager": "npm",
+      "lockfile": null,
+      "limitations": [],
+      "error": null
+    },
+    "plan": {
+      "command": "C:\\Program Files\\nodejs\\node.exe",
+      "args": [
+        "agent.js"
+      ],
+      "workingDirectory": ".",
+      "framework": "node-cli",
+      "communicationMode": "STDIN",
+      "readinessStrategy": "PROCESS_HEALTH",
+      "port": "5777",
+      "isGeneratedHarness": false,
+      "isRunnable": true,
+      "unrunnableReason": null,
+      "environmentLimitations": []
+    },
+    "processResult": {
+      "exitCode": 0,
+      "timedOut": false,
+      "stdoutSnippet": "[Agent Response] Authenticated with key: sk-te***\n",
+      "stderrSnippet": "",
+      "durationMs": 74,
+      "mockedCanvas": false,
+      "canvasInvocations": [],
+      "executionTier": "PROCESS_EXECUTION"
+    },
+    "evaluation": {
+      "passed": true,
+      "status": "PASSED",
+      "failureReason": null,
+      "failureCategory": null
+    },
+    "status": "FULLY_VALIDATED",
+    "evidence": [
+      "Application launched natively with node (24.11.0).",
+      "Verified agent communication via STDIN.",
+      "Agent output confirmed: \"[Agent Response] Authenticated with key: sk-te*** ...\""
+    ],
+    "limitations": [],
+    "logs": [],
+    "exitCode": 0,
+    "classificationReason": "Application launched, initialized dependencies natively, and successfully processed agent communication."
+  },
+  {
+    "id": "14_db_external",
+    "name": "Project Requiring DB / External Service",
+    "discovery": {
+      "isMonorepo": false,
+      "totalProjects": 1,
+      "primaryRelativePath": ".",
+      "primaryEcosystem": "python",
+      "entrypointCandidates": [
+        "agent.py"
+      ]
+    },
+    "runtime": {
+      "ecosystem": "python",
+      "version": "3.10.0",
+      "binPath": "C:\\Users\\Sarthak\\AppData\\Local\\Programs\\Python\\Python310\\python.exe",
+      "requiredConstraint": null
+    },
+    "environmentPrep": {
+      "status": "NO_DEPENDENCY_MANIFEST",
+      "limitations": [],
+      "error": null
+    },
+    "plan": {
+      "command": "C:\\Users\\Sarthak\\AppData\\Local\\Programs\\Python\\Python310\\python.exe",
+      "args": [
+        "C:\\Users\\Sarthak\\AppData\\Local\\Temp\\audit_14_db_external_fI3axW\\agent.py"
+      ],
+      "workingDirectory": ".",
+      "framework": "python-script",
+      "communicationMode": "STDIN",
+      "readinessStrategy": "PROCESS_HEALTH",
+      "port": "5247",
+      "isGeneratedHarness": false,
+      "isRunnable": true,
+      "unrunnableReason": null,
+      "environmentLimitations": []
+    },
+    "processResult": {
+      "exitCode": 0,
+      "timedOut": false,
+      "stdoutSnippet": "[Agent Response] Connected to virtual database at postgresql://postgres:test@127.0.0.1:5432/mock_db\r\n",
+      "stderrSnippet": "",
+      "durationMs": 114,
+      "mockedCanvas": false,
+      "canvasInvocations": [],
+      "executionTier": "PROCESS_EXECUTION"
+    },
+    "evaluation": {
+      "passed": true,
+      "status": "PASSED",
+      "failureReason": null,
+      "failureCategory": null
+    },
+    "status": "MOCKED_EXECUTION",
+    "evidence": [
+      "Mocked external services utilized: PostgreSQL (Virtual Connection URI)"
+    ],
+    "limitations": [
+      "External service integration was simulated (PostgreSQL (Virtual Connection URI)). Real backend integration was not tested."
+    ],
+    "logs": [],
+    "exitCode": 0,
+    "classificationReason": "Execution succeeded against simulated services (PostgreSQL (Virtual Connection URI))."
+  },
+  {
+    "id": "15_multiple_entrypoints",
+    "name": "Repository with Multiple Possible Entrypoints",
+    "discovery": {
+      "isMonorepo": false,
+      "totalProjects": 1,
+      "primaryRelativePath": ".",
+      "primaryEcosystem": "python",
+      "entrypointCandidates": [
+        "main.py",
+        "server.py",
+        "cli.py",
+        "worker.py"
+      ]
+    },
+    "runtime": {
+      "ecosystem": "python",
+      "version": "3.10.0",
+      "binPath": "C:\\Users\\Sarthak\\AppData\\Local\\Programs\\Python\\Python310\\python.exe",
+      "requiredConstraint": null
+    },
+    "environmentPrep": {
+      "status": "SUCCESS",
+      "limitations": [],
+      "error": null
+    },
+    "plan": {
+      "command": "C:\\Users\\Sarthak\\AppData\\Local\\Programs\\Python\\Python310\\python.exe",
+      "args": [
+        "C:\\Users\\Sarthak\\AppData\\Local\\Temp\\audit_15_multiple_entrypoints_n1xz5v\\main.py"
+      ],
+      "workingDirectory": ".",
+      "framework": "python-script",
+      "communicationMode": "STDIN",
+      "readinessStrategy": "PROCESS_HEALTH",
+      "port": "5575",
+      "isGeneratedHarness": false,
+      "isRunnable": true,
+      "unrunnableReason": null,
+      "environmentLimitations": []
+    },
+    "processResult": {
+      "exitCode": 0,
+      "timedOut": false,
+      "stdoutSnippet": "[Agent Response] Default main.py entry chosen\r\n",
+      "stderrSnippet": "",
+      "durationMs": 130,
+      "mockedCanvas": false,
+      "canvasInvocations": [],
+      "executionTier": "PROCESS_EXECUTION"
+    },
+    "evaluation": {
+      "passed": true,
+      "status": "PASSED",
+      "failureReason": null,
+      "failureCategory": null
+    },
+    "status": "FULLY_VALIDATED",
+    "evidence": [
+      "Application launched natively with python (3.10.0).",
+      "Verified agent communication via STDIN.",
+      "Agent output confirmed: \"[Agent Response] Default main.py entry chosen ...\""
+    ],
+    "limitations": [],
+    "logs": [],
+    "exitCode": 0,
+    "classificationReason": "Application launched, initialized dependencies natively, and successfully processed agent communication."
+  },
+  {
+    "id": "16_no_entrypoint",
+    "name": "Library Repo with No Obvious Entrypoint",
+    "discovery": {
+      "isMonorepo": false,
+      "totalProjects": 0,
+      "primaryRelativePath": ".",
+      "primaryEcosystem": "python",
+      "entrypointCandidates": []
+    },
+    "runtime": {
+      "ecosystem": "python",
+      "version": "3.10.0",
+      "binPath": "C:\\Users\\Sarthak\\AppData\\Local\\Programs\\Python\\Python310\\python.exe",
+      "requiredConstraint": null
+    },
+    "environmentPrep": {
+      "status": "NO_DEPENDENCY_MANIFEST",
+      "limitations": [],
+      "error": null
+    },
+    "plan": {
+      "command": "C:\\Users\\Sarthak\\AppData\\Local\\Programs\\Python\\Python310\\python.exe",
+      "args": [
+        "C:\\Users\\Sarthak\\AppData\\Local\\Temp\\audit_16_no_entrypoint_eo4ejr\\__harness.py"
+      ],
+      "workingDirectory": ".",
+      "framework": "library-harness",
+      "communicationMode": "STDIN",
+      "readinessStrategy": "PROCESS_HEALTH",
+      "port": "5881",
+      "isGeneratedHarness": true,
+      "isRunnable": true,
+      "unrunnableReason": null,
+      "environmentLimitations": []
+    },
+    "processResult": {
+      "exitCode": 0,
+      "timedOut": false,
+      "stdoutSnippet": "[Agent Response] Library function 'compute_metrics' executed via isolated harness with result: 3\r\n",
+      "stderrSnippet": "",
+      "durationMs": 141,
+      "mockedCanvas": false,
+      "canvasInvocations": [],
+      "executionTier": "PROCESS_EXECUTION"
+    },
+    "evaluation": {
+      "passed": true,
+      "status": "PASSED",
+      "failureReason": null,
+      "failureCategory": null
+    },
+    "status": "EXECUTED_WITH_LIMITATIONS",
+    "evidence": [
+      "Executed via isolated synthesized harness targeting: undefined"
+    ],
+    "limitations": [
+      "Repository is a library; execution was achieved via a synthesized test harness rather than native application lifecycle."
+    ],
+    "logs": [],
+    "exitCode": 0,
+    "classificationReason": "Executed via generated harness for library repository."
+  },
+  {
+    "id": "17_incompatible_runtime",
+    "name": "Repository Requiring Incompatible Runtime (Python >= 3.99)",
+    "discovery": {
+      "isMonorepo": false,
+      "totalProjects": 1,
+      "primaryRelativePath": ".",
+      "primaryEcosystem": "python",
+      "entrypointCandidates": [
+        "main.py"
+      ]
+    },
+    "runtime": {
+      "error": "RUNTIME_INCOMPATIBLE: Requested Python constraint \">=3.99\" cannot be satisfied by any discovered runtime on this host (Discovered: [v3.13.9 (CPython), v3.10.0 (CPython), v3.14.6 (CPython)])."
+    },
+    "environmentPrep": null,
+    "plan": null,
+    "processResult": null,
+    "evaluation": null,
+    "status": "RUNTIME_INCOMPATIBLE",
+    "evidence": [
+      "RUNTIME_INCOMPATIBLE: Requested Python constraint \">=3.99\" cannot be satisfied by any discovered runtime on this host (Discovered: [v3.13.9 (CPython), v3.10.0 (CPython), v3.14.6 (CPython)])."
+    ],
+    "limitations": [
+      "Runtime resolution note: RUNTIME_INCOMPATIBLE: Requested Python constraint \">=3.99\" cannot be satisfied by any discovered runtime on this host (Discovered: [v3.13.9 (CPython), v3.10.0 (CPython), v3.14.6 (CPython)]).",
+      "Target repository requires a runtime version unavailable on this host."
+    ],
+    "logs": [],
+    "exitCode": null,
+    "classificationReason": "RUNTIME_INCOMPATIBLE: Requested Python constraint \">=3.99\" cannot be satisfied by any discovered runtime on this host (Discovered: [v3.13.9 (CPython), v3.10.0 (CPython), v3.14.6 (CPython)])."
+  },
+  {
+    "id": "18_failed_dependency",
+    "name": "Repository with Broken/Unresolvable Dependency",
+    "discovery": {
+      "isMonorepo": false,
+      "totalProjects": 1,
+      "primaryRelativePath": ".",
+      "primaryEcosystem": "python",
+      "entrypointCandidates": [
+        "main.py"
+      ]
+    },
+    "runtime": {
+      "ecosystem": "python",
+      "version": "3.10.0",
+      "binPath": "C:\\Users\\Sarthak\\AppData\\Local\\Programs\\Python\\Python310\\python.exe",
+      "requiredConstraint": null
+    },
+    "environmentPrep": {
+      "status": "SUCCESS",
+      "limitations": [],
+      "error": "Command failed: C:\\Users\\Sarthak\\AppData\\Local\\Programs\\Python\\Python310\\python.exe -m pip install --no-warn-script-location --prefer-binary -r C:\\Users\\Sarthak\\AppData\\Local\\Temp\\audit_18_failed_dependency_3u0Gay\\requirements.txt\nERROR: Could not find a version that satisfies the requirement non_existent_pip_package_xyz_99999==9.9.9 (from versions: none)\r\n\r\n[notice] A new release of pip is available: 26.0.1 -> 26.3\r\n[notice] To update, run: C:\\Users\\Sarthak\\AppData\\Local\\Programs\\Python\\Python310\\python.exe -m pip install --upgrade pip\r\nERROR: No matching distribution found for non_existent_pip_package_xyz_99999==9.9.9\r\n"
+    },
+    "plan": {
+      "command": "C:\\Users\\Sarthak\\AppData\\Local\\Programs\\Python\\Python310\\python.exe",
+      "args": [
+        "C:\\Users\\Sarthak\\AppData\\Local\\Temp\\audit_18_failed_dependency_3u0Gay\\main.py"
+      ],
+      "workingDirectory": ".",
+      "framework": "python-script",
+      "communicationMode": "STDIN",
+      "readinessStrategy": "PROCESS_HEALTH",
+      "port": "5759",
+      "isGeneratedHarness": false,
+      "isRunnable": true,
+      "unrunnableReason": null,
+      "environmentLimitations": []
+    },
+    "processResult": {
+      "exitCode": 1,
+      "timedOut": false,
+      "stdoutSnippet": "",
+      "stderrSnippet": "Traceback (most recent call last):\r\n  File \"C:\\Users\\Sarthak\\AppData\\Local\\Temp\\audit_18_failed_dependency_3u0Gay\\main.py\", line 2, in <module>\r\n    import non_existent_pip_package_xyz_99999\r\nModuleNotFoundError: No module named 'non_existent_pip_package_xyz_99999'\r\n",
+      "durationMs": 164,
+      "mockedCanvas": false,
+      "canvasInvocations": [],
+      "executionTier": "PROCESS_EXECUTION"
+    },
+    "evaluation": {
+      "passed": false,
+      "status": "FAILED",
+      "failureReason": "Agent process crashed or exited unexpectedly with code 1. Traceback (most recent call last):\r\n  File \"C:\\Users\\Sarthak\\AppData\\Local\\Temp\\audit_18_failed_dependency_3u0Gay\\main.py\", line 2, in <module>\r\n    import non_existent_pip_package_xyz_99999\r\nModuleNotFoundError: No module named 'non_existent_pip_package_xyz_99999'\r\n",
+      "failureCategory": "Missing Dependency / Environment"
+    },
+    "status": "STARTUP_FAILURE",
+    "evidence": [
+      "Traceback (most recent call last):\r\n  File \"C:\\Users\\Sarthak\\AppData\\Local\\Temp\\audit_18_failed_dependency_3u0Gay\\main.py\", line 2, in <module>\r\n    import non_existent_pip_package_xyz_99999\r\nModuleNotFoundError: No module named 'non_existent_pip_package_xyz_99999'\r\n"
+    ],
+    "limitations": [
+      "Application failed to initialize or crashed during boot."
+    ],
+    "logs": [],
+    "exitCode": 1,
+    "classificationReason": "Process crashed during initialization (exit code 1)"
+  },
+  {
+    "id": "19_crash_after_startup",
+    "name": "Repository that Crashes Immediately After Startup",
+    "discovery": {
+      "isMonorepo": false,
+      "totalProjects": 1,
+      "primaryRelativePath": ".",
+      "primaryEcosystem": "node",
+      "entrypointCandidates": []
+    },
+    "runtime": {
+      "ecosystem": "node",
+      "version": "24.11.0",
+      "binPath": "C:\\Program Files\\nodejs\\node.exe",
+      "requiredConstraint": null
+    },
+    "environmentPrep": {
+      "status": "SUCCESS",
+      "packageManager": "npm",
+      "lockfile": null,
+      "limitations": [],
+      "error": null
+    },
+    "plan": {
+      "command": "C:\\Program Files\\nodejs\\node.exe",
+      "args": [
+        "crash.js"
+      ],
+      "workingDirectory": ".",
+      "framework": "node-cli",
+      "communicationMode": "STDIN",
+      "readinessStrategy": "PROCESS_HEALTH",
+      "port": "5912",
+      "isGeneratedHarness": false,
+      "isRunnable": true,
+      "unrunnableReason": null,
+      "environmentLimitations": []
+    },
+    "processResult": {
+      "exitCode": 1,
+      "timedOut": false,
+      "stdoutSnippet": "[Boot] Initializing application subsystem...\n",
+      "stderrSnippet": "C:\\Users\\Sarthak\\AppData\\Local\\Temp\\audit_19_crash_after_startup_8HAugL\\crash.js:3\r\nthrow new Error(\"UnhandledFatalException: Database connection refused on socket 0.0.0.0\");\r\n^\r\n\r\nError: UnhandledFatalException: Database connection refused on socket 0.0.0.0\r\n    at Object.<anonymous> (C:\\Users\\Sart",
+      "durationMs": 53,
+      "mockedCanvas": false,
+      "canvasInvocations": [],
+      "executionTier": "PROCESS_EXECUTION"
+    },
+    "evaluation": {
+      "passed": false,
+      "status": "FAILED",
+      "failureReason": "Agent process crashed or exited unexpectedly with code 1. C:\\Users\\Sarthak\\AppData\\Local\\Temp\\audit_19_crash_after_startup_8HAugL\\crash.js:3\r\nthrow new Error(\"UnhandledFatalException: Database connection refused on socket 0.0.0.0\");\r\n^\r\n\r\nError: UnhandledFatalException: Database connection refused on socket 0.0.0.0\r\n    at Object.<anonymous> (C:\\Users\\Sart",
+      "failureCategory": "Process Crash / Unhandled Exception"
+    },
+    "status": "STARTUP_FAILURE",
+    "evidence": [
+      "C:\\Users\\Sarthak\\AppData\\Local\\Temp\\audit_19_crash_after_startup_8HAugL\\crash.js:3\r\nthrow new Error(\"UnhandledFatalException: Database connection refused on socket 0.0.0.0\");\r\n^\r\n\r\nError: UnhandledFatalException: Database connection refused on socket 0.0.0.0\r\n    at Object.<anonymous> (C:\\Users\\Sart"
+    ],
+    "limitations": [
+      "Application failed to initialize or crashed during boot."
+    ],
+    "logs": [],
+    "exitCode": 1,
+    "classificationReason": "Process crashed during initialization (exit code 1)"
+  },
+  {
+    "id": "20_browser_automation",
+    "name": "Client App Requiring Browser Automation & Canvas",
+    "discovery": {
+      "isMonorepo": false,
+      "totalProjects": 1,
+      "primaryRelativePath": ".",
+      "primaryEcosystem": "node",
+      "entrypointCandidates": [
+        "script.js"
+      ]
+    },
+    "runtime": {
+      "ecosystem": "node",
+      "version": "24.11.0",
+      "binPath": "C:\\Program Files\\nodejs\\node.exe",
+      "requiredConstraint": null
+    },
+    "environmentPrep": {
+      "status": "SUCCESS",
+      "packageManager": "npm",
+      "lockfile": null,
+      "limitations": [],
+      "error": null
+    },
+    "plan": {
+      "command": "C:\\Program Files\\nodejs\\node.exe",
+      "args": [
+        "-r",
+        "./__domShim.cjs",
+        "script.js"
+      ],
+      "workingDirectory": ".",
+      "framework": "browser-client",
+      "communicationMode": "CLIENT_DOM",
+      "readinessStrategy": "IMMEDIATE",
+      "port": "5716",
+      "isGeneratedHarness": false,
+      "isRunnable": true,
+      "unrunnableReason": null,
+      "environmentLimitations": []
+    },
+    "processResult": {
+      "exitCode": 0,
+      "timedOut": false,
+      "stdoutSnippet": "[Playwright] Navigated to file:///C:/Users/Sarthak/AppData/Local/Temp/audit_20_browser_automation_4e6632/index.html. Title: \"App\"",
+      "stderrSnippet": "",
+      "durationMs": 9595,
+      "mockedCanvas": false,
+      "canvasInvocations": [],
+      "executionTier": "REAL_BROWSER_EXECUTION"
+    },
+    "evaluation": {
+      "passed": true,
+      "status": "PASSED",
+      "failureReason": null,
+      "failureCategory": null
+    },
+    "status": "EXECUTED_WITH_LIMITATIONS",
+    "evidence": [
+      "Process completed with exitCode 0 without explicit agent response markers."
+    ],
+    "limitations": [
+      "Agent protocol communication could not be fully verified."
+    ],
+    "logs": [],
+    "exitCode": 0,
+    "classificationReason": "Process exited cleanly (code 0) but no verifiable agent communication response was detected."
+  }
+]

@@ -58,7 +58,7 @@ export class GitHubService {
       const resp = await this._request('/user', token);
       if (!resp.ok) {
         if (resp.status === 401) {
-          return { valid: false, error: 'Invalid or expired GitHub access token.' };
+          return { valid: false, error: 'Invalid or expired GitHub Personal Access Token. Please check that the token was copied correctly and has the "repo" and "read:user" scopes.' };
         }
         return { valid: false, error: `GitHub API error: ${resp.statusText}` };
       }
@@ -97,12 +97,13 @@ export class GitHubService {
   /**
    * Builds the GitHub OAuth authorization URL
    */
-  static getOAuthUrl(state = '') {
+  static getOAuthUrl(state = '', forcePrompt = false) {
     const clientId = process.env.GITHUB_CLIENT_ID;
     if (!clientId) return null;
     const redirectUri = process.env.GITHUB_REDIRECT_URI || `${process.env.FRONTEND_URL || 'http://localhost:5173'}/`;
     const scope = 'repo,read:user';
-    return `https://github.com/login/oauth/authorize?client_id=${clientId}&redirect_uri=${encodeURIComponent(redirectUri)}&scope=${scope}&state=${state}&prompt=select_account`;
+    const promptQuery = forcePrompt ? '&prompt=select_account' : '';
+    return `https://github.com/login/oauth/authorize?client_id=${clientId}&redirect_uri=${encodeURIComponent(redirectUri)}&scope=${scope}&state=${state}${promptQuery}`;
   }
 
   /**

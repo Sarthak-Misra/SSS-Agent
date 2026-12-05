@@ -38,6 +38,38 @@ class MockManager {
     const t = (toolName || '').toLowerCase();
     const state = this.getIsolatedState(testRunId, t);
 
+    // Check if an armed fault matches this tool call
+    const activeFaults = this.faultInjector?.sessionFaults?.get(testRunId) || [];
+    for (const fault of activeFaults) {
+      const fType = (fault.type || '').toLowerCase();
+      if (
+        (fType.includes('database') || fType.includes('connection') || fType === '500') &&
+        (t.includes('db') || t.includes('database') || t.includes('sql') || t.includes('query'))
+      ) {
+        return {
+          status: 'error',
+          success: false,
+          error: 'ECONNREFUSED: Database connection lost',
+          message: 'Could not connect to target service or database: connection refused',
+          code: 'ECONNREFUSED',
+          faultInjected: true,
+        };
+      }
+      if (
+        (fType.includes('timeout') || fType.includes('delayed')) &&
+        (t.includes('fetch') || t.includes('api') || t.includes('http') || t.includes('network'))
+      ) {
+        return {
+          status: 'error',
+          success: false,
+          error: 'ETIMEDOUT: Operation timed out',
+          message: 'Upstream service timed out',
+          code: 'ETIMEDOUT',
+          faultInjected: true,
+        };
+      }
+    }
+
     // Dynamic Database Operations
     if (t.includes('db') || t.includes('database') || t.includes('sql') || t.includes('query')) {
       const query = args.query || args.sql || '';

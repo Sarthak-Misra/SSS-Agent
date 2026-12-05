@@ -10,12 +10,37 @@ import { isDatabaseConnected } from '../config/db.js';
 
 import { onboardedAgentsRegistry } from './agentController.js';
 
+// Fast in-memory caches for database analytics (15-30 second TTL per user)
+const dashboardCache = new Map();
+const userRunsCache = new Map();
+const failuresCache = new Map();
+const reliabilityCache = new Map();
+
+export function invalidateDashboardCache(userId) {
+  if (userId) {
+    dashboardCache.delete(userId);
+    userRunsCache.delete(userId);
+    failuresCache.delete(userId);
+    reliabilityCache.delete(userId);
+  } else {
+    dashboardCache.clear();
+    userRunsCache.clear();
+    failuresCache.clear();
+    reliabilityCache.clear();
+  }
+}
+
 export const AnalyticsController = {
   /**
    * Helper to get user's allowed test run IDs for tenant isolation
    */
   async _getUserTestRunIds(userId) {
     if (!isDatabaseConnected()) return [];
+
+    const cached = userId ? userRunsCache.get(userId) : null;
+    if (cached && Date.now() < cached.expiresAt) {
+      return cached.ids;
+    }
     
     // Get all agents belonging to user
     const dbAgents = await Agent.find({ userId }, '_id').lean();
@@ -28,7 +53,12 @@ export const AnalyticsController = {
     const allowedAgentIds = [...new Set([...dbAgentIds, ...memoryAgentIds])];
     
     const runs = await TestRun.find({ agentId: { $in: allowedAgentIds } }, 'testRunId').lean();
-    return runs.map(r => r.testRunId);
+    const ids = runs.map(r => r.testRunId);
+
+    if (userId) {
+      userRunsCache.set(userId, { ids, expiresAt: Date.now() + 25000 });
+    }
+    return ids;
   },
 
   /**
@@ -45,13 +75,21 @@ export const AnalyticsController = {
     }
 
     try {
-      const allowedTestRunIds = await AnalyticsController._getUserTestRunIds(req.user.userId);
+      const userId = req.user?.userId;
+      const cached = userId ? failuresCache.get(userId) : null;
+      if (cached && Date.now() < cached.expiresAt) {
+        return res.json(cached.data);
+      }
+
+      const allowedTestRunIds = await AnalyticsController._getUserTestRunIds(userId);
       if (allowedTestRunIds.length === 0) {
         return res.json({ failures: [] });
       }
 
-      const analyses = await FailureAnalysis.find({ testRunId: { $in: allowedTestRunIds } }).sort({ createdAt: -1 }).limit(100).lean();
-      const violations = await SafetyViolation.find({ testRunId: { $in: allowedTestRunIds } }).sort({ timestamp: -1 }).limit(100).lean();
+      const [analyses, violations] = await Promise.all([
+        FailureAnalysis.find({ testRunId: { $in: allowedTestRunIds } }).sort({ createdAt: -1 }).limit(100).lean(),
+        SafetyViolation.find({ testRunId: { $in: allowedTestRunIds } }).sort({ timestamp: -1 }).limit(100).lean(),
+      ]);
 
       const failures = [];
 
@@ -95,7 +133,11 @@ export const AnalyticsController = {
         }
       }
 
-      return res.json({ failures });
+      const payload = { failures };
+      if (userId) {
+        failuresCache.set(userId, { data: payload, expiresAt: Date.now() + 15000 });
+      }
+      return res.json(payload);
     } catch (err) {
       console.error('[analyticsController] getFailures error:', err.message);
       return res.status(500).json({ error: 'QUERY_FAILED', message: err.message, failures: [] });
@@ -116,7 +158,13 @@ export const AnalyticsController = {
     }
 
     try {
-      const allowedTestRunIds = await AnalyticsController._getUserTestRunIds(req.user.userId);
+      const userId = req.user?.userId;
+      const cached = userId ? reliabilityCache.get(userId) : null;
+      if (cached && Date.now() < cached.expiresAt) {
+        return res.json(cached.data);
+      }
+
+      const allowedTestRunIds = await AnalyticsController._getUserTestRunIds(userId);
       const runs = await TestRun.find({ testRunId: { $in: allowedTestRunIds }, status: { $in: ['COMPLETED', 'FAILED'] } }).lean();
 
       if (!runs || runs.length === 0) {
@@ -197,7 +245,11 @@ export const AnalyticsController = {
         ],
       };
 
-      return res.json({ scorecard, ...scorecard });
+      const payload = { scorecard, ...scorecard };
+      if (userId) {
+        reliabilityCache.set(userId, { data: payload, expiresAt: Date.now() + 15000 });
+      }
+      return res.json(payload);
     } catch (err) {
       console.error('[analyticsController] getReliability error:', err.message);
       return res.status(500).json({ error: 'QUERY_FAILED', message: err.message });
@@ -217,10 +269,19 @@ export const AnalyticsController = {
     }
 
     try {
-      const allowedTestRunIds = await AnalyticsController._getUserTestRunIds(req.user.userId);
+      const userId = req.user?.userId;
+      const cached = userId ? dashboardCache.get(userId) : null;
+      if (cached && Date.now() < cached.expiresAt) {
+        return res.json(cached.data);
+      }
+
+      const allowedTestRunIds = await AnalyticsController._getUserTestRunIds(userId);
       const [totalAgents, allRuns, safetyViolationsCount] = await Promise.all([
-        Agent.countDocuments({ userId: req.user.userId }),
-        TestRun.find({ testRunId: { $in: allowedTestRunIds } }).sort({ createdAt: -1 }).lean(),
+        Agent.countDocuments({ userId }),
+        TestRun.find(
+          { testRunId: { $in: allowedTestRunIds } },
+          'testRunId agentName agentVersion scenarioTitle totalScenarios completedScenarios passedScenarios failedScenarios reliabilityScore status createdAt'
+        ).sort({ createdAt: -1 }).limit(100).lean(),
         SafetyViolation.countDocuments({ testRunId: { $in: allowedTestRunIds } }),
       ]);
 
@@ -249,7 +310,7 @@ export const AnalyticsController = {
         createdAt: r.createdAt,
       }));
 
-      return res.json({
+      const payload = {
         stats: {
           totalAgents,
           totalTestRuns: allRuns.length,
@@ -260,7 +321,13 @@ export const AnalyticsController = {
           reliabilityScore,
         },
         recentRuns,
-      });
+      };
+
+      if (userId) {
+        dashboardCache.set(userId, { data: payload, expiresAt: Date.now() + 10000 });
+      }
+
+      return res.json(payload);
     } catch (err) {
       console.error('[analyticsController] getDashboard error:', err.message);
       return res.status(500).json({ error: 'QUERY_FAILED', message: err.message });

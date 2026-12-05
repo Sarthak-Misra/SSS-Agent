@@ -8,8 +8,9 @@ export class AgentAdapter {
     this.options = options;
     this.gateway = options.gateway;
     this.interceptor = options.interceptor;
-    this.manifest = null;
-    this.workspaceDir = null;
+    this.manifest = options.manifest || null;
+    this.workspaceDir = options.workspaceDir || null;
+    this.env = options.env || {};
     this.isRunning = false;
   }
 

@@ -12,11 +12,13 @@ import {
   FolderGit2,
   Plus,
   PlayCircle,
+  Sliders,
 } from 'lucide-react';
 import { apiFetch } from '../../api/client';
 import { NavPage } from '../layout/Sidebar';
 import { EmptyState } from '../common/EmptyState';
 import { StatusBadge } from '../common/Badge';
+import { DynamicConfigurationForm, DynamicConfigurationSchema } from '../common/DynamicConfigurationForm';
 
 const GithubIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} fill="currentColor" viewBox="0 0 24 24">
@@ -107,16 +109,34 @@ export const GitHubReposPage: React.FC<GitHubReposPageProps> = ({
   const [isConnecting, setIsConnecting] = useState<boolean>(false);
   const [connectError, setConnectError] = useState<string | null>(null);
 
-  // Repositories State
-  const [repos, setRepos] = useState<GitHubRepo[]>([]);
-  const [isLoadingRepos, setIsLoadingRepos] = useState<boolean>(false);
+  // Repositories State with instant cache hydration
+  const [repos, setRepos] = useState<GitHubRepo[]>(() => {
+    try {
+      const cached = sessionStorage.getItem('sss_cached_github_repos');
+      return cached ? JSON.parse(cached) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [isLoadingRepos, setIsLoadingRepos] = useState<boolean>(() => {
+    try {
+      return !sessionStorage.getItem('sss_cached_github_repos');
+    } catch {
+      return false;
+    }
+  });
   const [repoSearch, setRepoSearch] = useState<string>('');
   const [repoFilter, setRepoFilter] = useState<'all' | 'connected' | 'not_onboarded'>('all');
 
   // Selected Repository & Configuration State
   const [selectedRepo, setSelectedRepo] = useState<GitHubRepo | null>(null);
+  const [lastConnectedAgentId, setLastConnectedAgentId] = useState<string>('');
   const [isConfiguring, setIsConfiguring] = useState<boolean>(false);
   const [projectName, setProjectName] = useState<string>('');
+  const [pendingConfigSchema, setPendingConfigSchema] = useState<DynamicConfigurationSchema | null>(null);
+  const [pendingConfigAgentId, setPendingConfigAgentId] = useState<string | null>(null);
+  const [isConfigModalOpen, setIsConfigModalOpen] = useState<boolean>(false);
+  const [isSubmittingConfig, setIsSubmittingConfig] = useState<boolean>(false);
   const [selectedBranch, setSelectedBranch] = useState<string>('main');
   const [selectedCommit, setSelectedCommit] = useState<string>('');
   const [rootDirectory, setRootDirectory] = useState<string>('');
@@ -134,8 +154,15 @@ export const GitHubReposPage: React.FC<GitHubReposPageProps> = ({
   const [importSuccess, setImportSuccess] = useState<string | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
 
-  // Workspace Imported Projects
-  const [importedProjects, setImportedProjects] = useState<ImportedProject[]>([]);
+  // Workspace Imported Projects with instant cache hydration
+  const [importedProjects, setImportedProjects] = useState<ImportedProject[]>(() => {
+    try {
+      const cached = sessionStorage.getItem('sss_cached_imported_projects');
+      return cached ? JSON.parse(cached) : [];
+    } catch {
+      return [];
+    }
+  });
   const [_isLoadingImported, setIsLoadingImported] = useState<boolean>(false);
 
   const credentialsRef = useRef<HTMLDivElement>(null);
@@ -151,8 +178,10 @@ export const GitHubReposPage: React.FC<GitHubReposPageProps> = ({
   }, []);
 
   useEffect(() => {
+    // Parallel fast initial loading
     checkConnectionStatus();
     loadImportedProjects();
+    fetchRepositories(false);
 
     const params = new URLSearchParams(window.location.search);
     const code = params.get('code');
@@ -194,6 +223,10 @@ export const GitHubReposPage: React.FC<GitHubReposPageProps> = ({
       const res = await apiFetch('/api/github/oauth-url');
       const data = await res.json();
       if (!res.ok) {
+        if (res.status === 401 || data.isSessionError) {
+          // App session expired, handled by global auth interceptor
+          return;
+        }
         if (data.error === 'OAUTH_NOT_CONFIGURED') {
           setIsConnectModalOpen(true);
           setShowTokenFallback(true);
@@ -209,6 +242,9 @@ export const GitHubReposPage: React.FC<GitHubReposPageProps> = ({
         window.location.href = data.url;
       }
     } catch (err: any) {
+      if (err.message && (err.message.includes('Session') || err.message.includes('session'))) {
+        return;
+      }
       setIsConnectModalOpen(true);
       setShowTokenFallback(true);
       setConnectError(err.message || 'Failed to start GitHub login.');
@@ -225,9 +261,6 @@ export const GitHubReposPage: React.FC<GitHubReposPageProps> = ({
         const data = await res.json();
         setIsConnected(data.connected);
         setGithubUser(data.githubUser || null);
-        if (data.connected) {
-          fetchRepositories();
-        }
       }
     } catch (err) {
       console.warn('Failed to check GitHub status:', err);
@@ -237,29 +270,30 @@ export const GitHubReposPage: React.FC<GitHubReposPageProps> = ({
   };
 
   const loadImportedProjects = async () => {
-    setIsLoadingImported(true);
     try {
       const res = await apiFetch('/api/agents');
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data.agents)) {
-          setImportedProjects(
-            data.agents.map((ag: any) => ({
-              id: ag.id,
-              name: ag.name,
-              fullName: ag.fullName || ag.name,
-              owner: ag.owner || (ag.name?.includes('/') ? ag.name.split('/')[0] : 'Workspace'),
-              repoName: ag.repoName || ag.name,
-              repoUrl: ag.repoUrl || '',
-              branch: ag.branch || 'main',
-              commitHash: ag.commitHash || '',
-              commitMessage: ag.commitMessage || '',
-              language: ag.language || ag.runtime || 'Universal',
-              isPrivate: !!ag.isPrivate,
-              status: ag.status || 'READY',
-              updatedAt: ag.updatedAt || '',
-            }))
-          );
+          const mapped = data.agents.map((ag: any) => ({
+            id: ag.id,
+            name: ag.name,
+            fullName: ag.fullName || ag.name,
+            owner: ag.owner || (ag.name?.includes('/') ? ag.name.split('/')[0] : 'Workspace'),
+            repoName: ag.repoName || ag.name,
+            repoUrl: ag.repoUrl || '',
+            branch: ag.branch || 'main',
+            commitHash: ag.commitHash || '',
+            commitMessage: ag.commitMessage || '',
+            language: ag.language || ag.runtime || 'Universal',
+            isPrivate: !!ag.isPrivate,
+            status: ag.status || 'READY',
+            updatedAt: ag.updatedAt || '',
+          }));
+          setImportedProjects(mapped);
+          try {
+            sessionStorage.setItem('sss_cached_imported_projects', JSON.stringify(mapped));
+          } catch {}
         }
       }
     } catch {
@@ -269,13 +303,20 @@ export const GitHubReposPage: React.FC<GitHubReposPageProps> = ({
     }
   };
 
-  const fetchRepositories = async () => {
-    setIsLoadingRepos(true);
+  const fetchRepositories = async (forceRefresh = false) => {
+    if (repos.length === 0 || forceRefresh) {
+      setIsLoadingRepos(true);
+    }
     try {
-      const res = await apiFetch('/api/github/repos');
+      const url = forceRefresh ? '/api/github/repos?refresh=true' : '/api/github/repos';
+      const res = await apiFetch(url);
       if (res.ok) {
         const data = await res.json();
-        setRepos(data.repos || []);
+        const repoList = data.repos || [];
+        setRepos(repoList);
+        try {
+          sessionStorage.setItem('sss_cached_github_repos', JSON.stringify(repoList));
+        } catch {}
       }
     } catch (err) {
       console.warn('Failed to fetch repos:', err);
@@ -301,7 +342,15 @@ export const GitHubReposPage: React.FC<GitHubReposPageProps> = ({
 
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || 'Failed to authenticate token with GitHub.');
+        if (res.status === 401 || data.isSessionError) {
+          setConnectError('Your application session has expired. Please refresh the page and sign in again.');
+          return;
+        }
+        const rawMsg = data.error || data.message;
+        if (rawMsg === 'Invalid token' || rawMsg === 'invalid token') {
+          throw new Error('Invalid or expired token. If this was your app session, please refresh and sign in again; if it was your GitHub PAT, please verify the token on GitHub.');
+        }
+        throw new Error(rawMsg || 'GitHub rejected this Personal Access Token. Please check token permissions.');
       }
 
       setIsConnected(true);
@@ -331,6 +380,11 @@ export const GitHubReposPage: React.FC<GitHubReposPageProps> = ({
   };
 
   const handleSelectRepo = async (repo: GitHubRepo) => {
+    // Clear any previous configuration modal and pending schemas
+    setIsConfigModalOpen(false);
+    setPendingConfigSchema(null);
+    setPendingConfigAgentId(null);
+
     setSelectedRepo(repo);
     setProjectName(repo.name);
     setSelectedBranch(repo.defaultBranch || 'main');
@@ -422,6 +476,9 @@ export const GitHubReposPage: React.FC<GitHubReposPageProps> = ({
       htmlUrl: `https://github.com/${owner}/${repo}`,
     };
 
+    setIsConfigModalOpen(false);
+    setPendingConfigSchema(null);
+    setPendingConfigAgentId(null);
     handleSelectRepo(publicRepoObj);
   };
 
@@ -430,6 +487,9 @@ export const GitHubReposPage: React.FC<GitHubReposPageProps> = ({
     setIsImporting(true);
     setImportError(null);
     setImportSuccess(null);
+    setIsConfigModalOpen(false);
+    setPendingConfigSchema(null);
+    setPendingConfigAgentId(null);
 
     const chosenCommit = commits.find((c) => c.sha === selectedCommit);
 
@@ -456,17 +516,66 @@ export const GitHubReposPage: React.FC<GitHubReposPageProps> = ({
         throw new Error(data.error || 'Failed to import repository.');
       }
 
+      const newAgentId = data.agent?._id || data.agent?.id || data.project?._id || data.project?.id;
+
+      if (newAgentId) {
+        setLastConnectedAgentId(newAgentId);
+        onSelectProject(newAgentId);
+        localStorage.setItem('sss_selected_agent', newAgentId);
+        window.dispatchEvent(new CustomEvent('sss_agents_changed', { detail: { agentId: newAgentId } }));
+      }
+
+      // Check if dynamic configuration is required (Section 1 & 4)
+      if (data.requiresUserInput && data.configurationSchema && (data.configurationSchema.requirements || []).length > 0) {
+        setPendingConfigAgentId(newAgentId);
+        setPendingConfigSchema(data.configurationSchema);
+        setIsConfigModalOpen(true);
+        setIsConfiguring(false);
+        return;
+      }
+
       const connectedName = data.agent?.name || data.project?.name || selectedRepo.fullName;
       setImportSuccess(`Repository "${connectedName}" connected successfully!`);
       await loadImportedProjects();
-      const newAgentId = data.agent?._id || data.agent?.id || data.project?._id || data.project?.id;
-      if (newAgentId) {
-        onSelectProject(newAgentId);
-      }
     } catch (err: any) {
-      setImportError(err.message || 'Error occurred while connecting repository.');
+      const msg = err.message || '';
+      if (msg.includes('Failed to fetch') || msg.includes('NetworkError')) {
+        setImportError('Backend server connection interrupted. Please try clicking Connect Repository again.');
+      } else {
+        setImportError(msg || 'Error occurred while connecting repository.');
+      }
     } finally {
       setIsImporting(false);
+    }
+  };
+
+  const handleDynamicConfigSubmit = async (values: Record<string, any>) => {
+    if (!pendingConfigAgentId) return;
+    setIsSubmittingConfig(true);
+    try {
+      const res = await apiFetch(`/api/agents/${pendingConfigAgentId}/submit-configuration`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ configuration: values }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.message || 'Failed to apply configuration.');
+      }
+      setIsConfigModalOpen(false);
+      setPendingConfigSchema(null);
+      setPendingConfigAgentId(null);
+      setIsConfiguring(false);
+      setSelectedRepo(null);
+      setImportSuccess(`Repository configured and sandbox initialized successfully!`);
+      await loadImportedProjects();
+      onSelectProject(pendingConfigAgentId);
+      localStorage.setItem('sss_selected_agent', pendingConfigAgentId);
+      window.dispatchEvent(new CustomEvent('sss_agents_changed', { detail: { agentId: pendingConfigAgentId } }));
+    } catch (err: any) {
+      alert(err.message || 'Configuration submission failed.');
+    } finally {
+      setIsSubmittingConfig(false);
     }
   };
 
@@ -537,7 +646,7 @@ export const GitHubReposPage: React.FC<GitHubReposPageProps> = ({
           {isConnected ? (
             <div className="flex items-center gap-2">
               <button
-                onClick={fetchRepositories}
+                onClick={() => fetchRepositories(true)}
                 disabled={isLoadingRepos}
                 className="btn-secondary inline-flex items-center gap-1.5"
                 title="Refresh Repositories"
@@ -599,9 +708,13 @@ export const GitHubReposPage: React.FC<GitHubReposPageProps> = ({
               onClick={() => {
                 setActiveTab('provider');
                 setIsConfiguring(false);
+                setSelectedRepo(null);
+                setIsConfigModalOpen(false);
+                setPendingConfigSchema(null);
+                setPendingConfigAgentId(null);
               }}
               className={`pb-2 -mb-2 font-medium transition-colors border-b-2 ${
-                activeTab === 'provider' && !isConfiguring
+                activeTab === 'provider' && !isConfiguring && !isConfigModalOpen
                   ? 'border-[#00D4FF] text-[#00D4FF]'
                   : 'border-transparent text-[#94A3B8] hover:text-[#F5F7FF]'
               }`}
@@ -612,9 +725,13 @@ export const GitHubReposPage: React.FC<GitHubReposPageProps> = ({
               onClick={() => {
                 setActiveTab('public');
                 setIsConfiguring(false);
+                setSelectedRepo(null);
+                setIsConfigModalOpen(false);
+                setPendingConfigSchema(null);
+                setPendingConfigAgentId(null);
               }}
               className={`pb-2 -mb-2 font-medium transition-colors border-b-2 ${
-                activeTab === 'public' && !isConfiguring
+                activeTab === 'public' && !isConfiguring && !isConfigModalOpen
                   ? 'border-[#00D4FF] text-[#00D4FF]'
                   : 'border-transparent text-[#94A3B8] hover:text-[#F5F7FF]'
               }`}
@@ -668,7 +785,7 @@ export const GitHubReposPage: React.FC<GitHubReposPageProps> = ({
         </div>
 
         {/* Tab 1: Provider Repositories Table / Empty State */}
-        {activeTab === 'provider' && !isConfiguring && (
+        {activeTab === 'provider' && !isConfiguring && !isConfigModalOpen && (
           <div>
             {!isConnected ? (
               <EmptyState
@@ -750,7 +867,11 @@ export const GitHubReposPage: React.FC<GitHubReposPageProps> = ({
                             <td className="py-3 px-4 text-right">
                               {importedMatch ? (
                                 <button
-                                  onClick={() => onNavigate('scenarios')}
+                                  onClick={() => {
+                                    onSelectProject(importedMatch.id);
+                                    window.dispatchEvent(new CustomEvent('sss_agents_changed', { detail: { agentId: importedMatch.id } }));
+                                    onNavigate('scenarios');
+                                  }}
                                   className="px-2.5 py-1 rounded-md bg-[rgba(0,212,255,0.08)] hover:bg-[rgba(0,212,255,0.16)] text-[#00D4FF] text-[11px] font-medium border border-[rgba(0,212,255,0.25)] transition-colors"
                                 >
                                   View Agent
@@ -776,7 +897,7 @@ export const GitHubReposPage: React.FC<GitHubReposPageProps> = ({
         )}
 
         {/* Tab 2: Public Git Repository URL */}
-        {activeTab === 'public' && !isConfiguring && (
+        {activeTab === 'public' && !isConfiguring && !isConfigModalOpen && (
           <div className="rounded-xl border border-[#202B40] bg-[#0C111C] p-5 space-y-3 shadow-sm">
             <div>
               <label className="block text-xs font-semibold text-[#F5F7FF] mb-1.5">
@@ -809,8 +930,26 @@ export const GitHubReposPage: React.FC<GitHubReposPageProps> = ({
           </div>
         )}
 
+        {/* Dynamic Requirement Configuration Form View (Section 5) */}
+        {isConfigModalOpen && pendingConfigSchema && (
+          <DynamicConfigurationForm
+            key={pendingConfigAgentId || selectedRepo?.fullName || projectName || 'config-form'}
+            schema={pendingConfigSchema}
+            projectName={selectedRepo?.fullName || projectName || 'Repository'}
+            onSubmit={handleDynamicConfigSubmit}
+            onCancel={() => {
+              setIsConfigModalOpen(false);
+              setPendingConfigSchema(null);
+              setPendingConfigAgentId(null);
+              setIsConfiguring(false);
+              setSelectedRepo(null);
+            }}
+            isSubmitting={isSubmittingConfig}
+          />
+        )}
+
         {/* Repository Configuration View */}
-        {isConfiguring && selectedRepo && (
+        {isConfiguring && selectedRepo && !isConfigModalOpen && (
           <div className="rounded-xl border border-[#202B40] bg-[#0C111C] p-6 space-y-5 shadow-sm">
             <div className="flex items-center justify-between border-b border-[#202B40] pb-3.5">
               <div className="flex items-center gap-2.5">
@@ -831,6 +970,9 @@ export const GitHubReposPage: React.FC<GitHubReposPageProps> = ({
                 onClick={() => {
                   setIsConfiguring(false);
                   setSelectedRepo(null);
+                  setIsConfigModalOpen(false);
+                  setPendingConfigSchema(null);
+                  setPendingConfigAgentId(null);
                 }}
                 className="text-xs text-[#00D4FF] hover:text-[#38BDF8] transition-colors"
               >
@@ -849,14 +991,26 @@ export const GitHubReposPage: React.FC<GitHubReposPageProps> = ({
                 </p>
                 <div className="flex gap-2 pt-1">
                   <button
-                    onClick={() => onNavigate('scenarios')}
+                    onClick={() => {
+                      if (lastConnectedAgentId) {
+                        onSelectProject(lastConnectedAgentId);
+                        window.dispatchEvent(new CustomEvent('sss_agents_changed', { detail: { agentId: lastConnectedAgentId } }));
+                      }
+                      onNavigate('scenarios');
+                    }}
                     className="btn-ai-primary inline-flex items-center gap-1.5"
                   >
                     <Sparkles className="w-3.5 h-3.5" />
                     <span>Generate Scenarios</span>
                   </button>
                   <button
-                    onClick={() => onNavigate('agents')}
+                    onClick={() => {
+                      if (lastConnectedAgentId) {
+                        onSelectProject(lastConnectedAgentId);
+                        window.dispatchEvent(new CustomEvent('sss_agents_changed', { detail: { agentId: lastConnectedAgentId } }));
+                      }
+                      onNavigate('agents');
+                    }}
                     className="btn-secondary"
                   >
                     View Agent in Registry
@@ -927,6 +1081,11 @@ export const GitHubReposPage: React.FC<GitHubReposPageProps> = ({
                     onClick={() => {
                       setIsConfiguring(false);
                       setSelectedRepo(null);
+                      setIsConfigModalOpen(false);
+                      setPendingConfigSchema(null);
+                      setPendingConfigAgentId(null);
+                      setImportError(null);
+                      setImportSuccess(null);
                     }}
                     className="px-3.5 py-1.5 rounded-lg text-xs font-medium text-[#94A3B8] hover:text-[#F5F7FF] transition-colors"
                   >
@@ -975,7 +1134,7 @@ export const GitHubReposPage: React.FC<GitHubReposPageProps> = ({
                       <span className="font-semibold text-xs text-[#F5F7FF] truncate">
                         {proj.fullName}
                       </span>
-                      <StatusBadge status="Connected" size="xs" />
+                      <StatusBadge status={proj.status === 'CONFIGURATION_REQUIRED' ? 'Config Required' : 'Connected'} size="xs" />
                     </div>
                     <div className="text-[11px] text-[#94A3B8] flex items-center gap-3 flex-wrap">
                       <span>Branch: <strong className="text-slate-300 font-mono">{proj.branch}</strong></span>
@@ -989,9 +1148,49 @@ export const GitHubReposPage: React.FC<GitHubReposPageProps> = ({
                   </div>
 
                   <div className="flex items-center gap-2 self-end sm:self-auto">
+                    {proj.status === 'CONFIGURATION_REQUIRED' && (
+                      <button
+                        onClick={async () => {
+                          try {
+                            const res = await apiFetch(`/api/agents/${proj.id}/requirements`);
+                            if (res.ok) {
+                              const data = await res.json();
+                              if (data.schema) {
+                                setPendingConfigAgentId(proj.id);
+                                setPendingConfigSchema(data.schema);
+                                setSelectedRepo({
+                                  id: Number(proj.id) || Date.now(),
+                                  name: proj.repoName || proj.name,
+                                  fullName: proj.fullName,
+                                  owner: proj.owner,
+                                  isPrivate: proj.isPrivate,
+                                  description: '',
+                                  defaultBranch: proj.branch,
+                                  language: proj.language,
+                                  stars: 0,
+                                  updatedAt: proj.updatedAt || new Date().toISOString(),
+                                  htmlUrl: proj.repoUrl || '',
+                                });
+                                setProjectName(proj.fullName || proj.name);
+                                setIsConfigModalOpen(true);
+                                setIsConfiguring(false);
+                              }
+                            }
+                          } catch (e) {
+                            console.error('Failed to load requirements', e);
+                          }
+                        }}
+                        className="btn-primary py-1.5 px-3 text-xs inline-flex items-center gap-1.5"
+                      >
+                        <Sliders className="w-3.5 h-3.5" />
+                        <span>Configure</span>
+                      </button>
+                    )}
                     <button
                       onClick={() => {
                         onSelectProject(proj.id);
+                        localStorage.setItem('sss_selected_agent', proj.id);
+                        window.dispatchEvent(new CustomEvent('sss_agents_changed', { detail: { agentId: proj.id } }));
                         onNavigate('scenarios');
                       }}
                       className="btn-ai-primary py-1.5 px-3 text-xs inline-flex items-center gap-1.5"
@@ -1002,6 +1201,8 @@ export const GitHubReposPage: React.FC<GitHubReposPageProps> = ({
                     <button
                       onClick={() => {
                         onSelectProject(proj.id);
+                        localStorage.setItem('sss_selected_agent', proj.id);
+                        window.dispatchEvent(new CustomEvent('sss_agents_changed', { detail: { agentId: proj.id } }));
                         onNavigate('runs');
                       }}
                       className="btn-secondary py-1.5 px-3 text-xs inline-flex items-center gap-1.5"

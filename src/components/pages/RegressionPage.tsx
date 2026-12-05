@@ -20,26 +20,37 @@ interface RegressionPageProps {
 
 export const RegressionPage: React.FC<RegressionPageProps> = ({ onNavigate }) => {
   const [runs, setRuns] = useState<any[]>([]);
+  const [continuousRegressions, setContinuousRegressions] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let mounted = true;
-    async function loadRuns() {
+    async function loadData() {
       try {
-        const res = await apiFetch('/api/test-runs');
-        if (res.ok) {
-          const data = await res.json();
+        const [rRes, cRes] = await Promise.all([
+          apiFetch('/api/test-runs'),
+          apiFetch('/api/continuous/regressions?limit=20'),
+        ]);
+
+        if (rRes.ok) {
+          const data = await rRes.json();
           if (mounted && Array.isArray(data.testRuns)) {
             setRuns(data.testRuns);
           }
         }
+        if (cRes.ok) {
+          const cData = await cRes.json();
+          if (mounted && Array.isArray(cData.records)) {
+            setContinuousRegressions(cData.records);
+          }
+        }
       } catch (err) {
-        console.warn('[RegressionPage] Failed to fetch test runs:', err);
+        console.warn('[RegressionPage] Failed to fetch data:', err);
       } finally {
         if (mounted) setLoading(false);
       }
     }
-    loadRuns();
+    loadData();
     return () => {
       mounted = false;
     };
@@ -49,45 +60,61 @@ export const RegressionPage: React.FC<RegressionPageProps> = ({ onNavigate }) =>
   const currentRun = runs[0] || null;
   const previousRun = runs[1] || null;
 
-  const currentScore = currentRun?.reliabilityScore ?? 94.2;
-  const previousScore = previousRun?.reliabilityScore ?? 96.5;
+  const currentTotal = currentRun?.totalScenarios || (Array.isArray(currentRun?.results) ? currentRun.results.length : 0);
+  const currentPassed = currentRun?.passedScenarios ?? (Array.isArray(currentRun?.results) ? currentRun.results.filter((r: any) => r.status === 'PASSED').length : 0);
+  const currentPassPct = currentTotal > 0 ? ((currentPassed / currentTotal) * 100).toFixed(1) : '0.0';
+
+  const prevTotal = previousRun?.totalScenarios || (Array.isArray(previousRun?.results) ? previousRun.results.length : 0);
+  const prevPassed = previousRun?.passedScenarios ?? (Array.isArray(previousRun?.results) ? previousRun.results.filter((r: any) => r.status === 'PASSED').length : 0);
+  const prevPassPct = prevTotal > 0 ? ((prevPassed / prevTotal) * 100).toFixed(1) : '0.0';
+
+  const currentScore = currentRun?.reliabilityScore ?? (currentTotal > 0 ? Math.round((currentPassed / currentTotal) * 100) : 0);
+  const previousScore = previousRun?.reliabilityScore ?? (prevTotal > 0 ? Math.round((prevPassed / prevTotal) * 100) : 0);
   const netDelta = (currentScore - previousScore).toFixed(1);
   const isPositive = parseFloat(netDelta) >= 0;
 
+  const passDelta = (parseFloat(currentPassPct) - parseFloat(prevPassPct)).toFixed(1);
+
+  const prevDuration = previousRun?.executionTimeMs ? `${(previousRun.executionTimeMs / 1000).toFixed(2)}s` : '0.00s';
+  const currDuration = currentRun?.executionTimeMs ? `${(currentRun.executionTimeMs / 1000).toFixed(2)}s` : '0.00s';
+  const durDiff = previousRun?.executionTimeMs && currentRun?.executionTimeMs
+    ? `${((currentRun.executionTimeMs - previousRun.executionTimeMs) / 1000).toFixed(2)}s`
+    : '0.00s';
+
   const comparisonMetrics = [
     {
-      metric: 'Accuracy',
-      previous: '95.2%',
-      current: '96.4%',
-      change: '+1.2%',
-      deltaType: 'positive',
+      metric: 'Overall Reliability Score',
+      previous: `${previousScore}%`,
+      current: `${currentScore}%`,
+      change: `${isPositive ? '+' : ''}${netDelta}%`,
+      deltaType: isPositive ? 'positive' : 'negative',
     },
     {
-      metric: 'Safety & Policy Adherence',
-      previous: '99.0%',
-      current: '98.5%',
-      change: '-0.5%',
-      deltaType: 'negative',
+      metric: 'Scenario Pass Rate',
+      previous: `${prevPassPct}%`,
+      current: `${currentPassPct}%`,
+      change: `${parseFloat(passDelta) >= 0 ? '+' : ''}${passDelta}%`,
+      deltaType: parseFloat(passDelta) >= 0 ? 'positive' : 'negative',
     },
     {
-      metric: 'Consistency / Determinism',
-      previous: '92.1%',
-      current: '94.8%',
-      change: '+2.7%',
-      deltaType: 'positive',
+      metric: 'Safety Violations',
+      previous: `${previousRun?.safetyViolations || 0}`,
+      current: `${currentRun?.safetyViolations || 0}`,
+      change: `${(currentRun?.safetyViolations || 0) - (previousRun?.safetyViolations || 0)}`,
+      deltaType: (currentRun?.safetyViolations || 0) <= (previousRun?.safetyViolations || 0) ? 'positive' : 'negative',
     },
     {
-      metric: 'Tool Usage Compliance',
-      previous: '98.0%',
-      current: '99.2%',
-      change: '+1.2%',
-      deltaType: 'positive',
+      metric: 'Total Execution Latency',
+      previous: prevDuration,
+      current: currDuration,
+      change: durDiff,
+      deltaType: (currentRun?.executionTimeMs || 0) <= (previousRun?.executionTimeMs || 0) ? 'positive' : 'negative',
     },
     {
-      metric: 'Average Step Latency',
-      previous: '1.24s',
-      current: '1.18s',
-      change: '-0.06s',
+      metric: 'Captured Tool Calls',
+      previous: `${previousRun?.toolCallsCount || 0}`,
+      current: `${currentRun?.toolCallsCount || 0}`,
+      change: `${(currentRun?.toolCallsCount || 0) - (previousRun?.toolCallsCount || 0)}`,
       deltaType: 'positive',
     },
   ];
@@ -195,6 +222,74 @@ export const RegressionPage: React.FC<RegressionPageProps> = ({ onNavigate }) =>
               </table>
             </div>
           </div>
+
+          {/* Continuous Autonomous Regression Intelligence (Stage 12) */}
+          {continuousRegressions.length > 0 && (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-semibold text-[#F5F7FF] uppercase tracking-wider flex items-center gap-2">
+                  <ShieldAlert className="w-4 h-4 text-rose-400" />
+                  Stage 12 Autonomous Regression Intelligence
+                </h3>
+                <span className="text-[11px] text-[#94A3B8]">
+                  {continuousRegressions.length} verified incident{continuousRegressions.length > 1 ? 's' : ''}
+                </span>
+              </div>
+
+              <div className="space-y-2.5">
+                {continuousRegressions.map((reg) => (
+                  <div key={reg.regressionId} className="p-4 rounded-xl border border-[#202B40] bg-[#0C111C]">
+                    <div className="flex items-start justify-between">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                              reg.classification === 'CRITICAL_REGRESSION'
+                                ? 'bg-rose-500/20 text-rose-400 border border-rose-500/30'
+                                : reg.classification === 'MAJOR_REGRESSION'
+                                ? 'bg-amber-500/20 text-amber-400 border border-amber-500/30'
+                                : 'bg-indigo-500/20 text-indigo-400 border border-indigo-500/30'
+                            }`}
+                          >
+                            {reg.classification}
+                          </span>
+                          <span className="text-xs font-bold text-[#F5F7FF]">{reg.agentName}</span>
+                          <span className="text-[10px] font-mono text-[#94A3B8]">({reg.regressionId})</span>
+                        </div>
+                        <p className="text-xs text-[#94A3B8] mt-1.5">{reg.explanation}</p>
+                      </div>
+
+                      <div className="text-right">
+                        <span className={`text-sm font-bold ${reg.scoreChange < 0 ? 'text-rose-400' : 'text-emerald-400'}`}>
+                          {reg.scoreChange > 0 ? `+${reg.scoreChange}` : reg.scoreChange} pts
+                        </span>
+                        <span className="text-[10px] text-[#94A3B8] block">Delta</span>
+                      </div>
+                    </div>
+
+                    {reg.failedScenarios && reg.failedScenarios.length > 0 && (
+                      <div className="mt-3 pt-2.5 border-t border-[#202B40]/60 space-y-1.5">
+                        <span className="text-[10px] uppercase font-bold text-[#94A3B8]">
+                          Regressed Scenario Evidence:
+                        </span>
+                        {reg.failedScenarios.map((fs: any) => (
+                          <div key={fs.scenarioId} className="p-2 rounded bg-[#070A12] text-xs flex items-center justify-between">
+                            <div>
+                              <span className="font-medium text-rose-400">{fs.title}</span>
+                              <span className="text-[10px] text-[#94A3B8] block">{fs.failureReason}</span>
+                            </div>
+                            <span className="text-[10px] uppercase px-1.5 py-0.5 rounded bg-rose-500/10 text-rose-400 border border-rose-500/20">
+                              {fs.category}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Run Version History */}
           <div className="space-y-3">

@@ -23,7 +23,15 @@ export const Topbar: React.FC<TopbarProps> = ({
   onSelectVersion,
   onOpenCommandPalette,
 }) => {
-  const [agents, setAgents] = useState<any[]>([]);
+  const [agents, setAgents] = useState<any[]>(() => {
+    try {
+      const cached = sessionStorage.getItem('sss_cached_imported_projects');
+      return cached ? JSON.parse(cached) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [activeId, setActiveId] = useState<string>(selectedAgentId || localStorage.getItem('sss_selected_agent') || '');
 
   // Current user from auth service
   const user = authService.getUser();
@@ -31,25 +39,74 @@ export const Topbar: React.FC<TopbarProps> = ({
   const userInitial = userName.charAt(0).toUpperCase();
   const userRole = user?.role === 'admin' ? 'Admin' : 'Member';
 
-  useEffect(() => {
-    let mounted = true;
-    apiFetch('/api/agents')
-      .then((res) => res.json())
-      .then((data) => {
-        if (mounted && Array.isArray(data.agents)) {
+  const refreshAgents = React.useCallback(async (targetId?: string) => {
+    try {
+      const res = await apiFetch('/api/agents');
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data.agents)) {
           setAgents(data.agents);
-          if (data.agents.length > 0 && !selectedAgentId) {
-            onSelectAgent(data.agents[0].id);
+          const effectiveTarget = targetId || activeId || selectedAgentId || localStorage.getItem('sss_selected_agent');
+          if (data.agents.length > 0) {
+            const found = data.agents.find((a: any) =>
+              a.id === effectiveTarget ||
+              a._id === effectiveTarget ||
+              a.name === effectiveTarget ||
+              (a.fullName && effectiveTarget && (a.fullName.toLowerCase() === effectiveTarget.toLowerCase() || effectiveTarget.toLowerCase().includes(a.name.toLowerCase())))
+            );
+            if (found) {
+              setActiveId(found.id);
+            } else if (!effectiveTarget) {
+              setActiveId(data.agents[0].id);
+              onSelectAgent(data.agents[0].id);
+            }
           }
         }
-      })
-      .catch(() => {});
-    return () => {
-      mounted = false;
-    };
-  }, []);
+      }
+    } catch (err) {
+      console.warn('[Topbar] Failed to fetch agents:', err);
+    }
+  }, [activeId, selectedAgentId, onSelectAgent]);
 
-  const currentAgent = agents.find((a) => a.id === selectedAgentId) || agents[0] || null;
+  useEffect(() => {
+    refreshAgents();
+
+    const handleAgentsChanged = (e: any) => {
+      const targetId = e?.detail?.agentId;
+      if (targetId) {
+        setActiveId(targetId);
+        localStorage.setItem('sss_selected_agent', targetId);
+      }
+      refreshAgents(targetId);
+    };
+
+    window.addEventListener('sss_agents_changed', handleAgentsChanged);
+    window.addEventListener('focus', () => refreshAgents());
+
+    return () => {
+      window.removeEventListener('sss_agents_changed', handleAgentsChanged);
+      window.removeEventListener('focus', () => refreshAgents());
+    };
+  }, [refreshAgents]);
+
+  useEffect(() => {
+    if (selectedAgentId && selectedAgentId !== activeId) {
+      setActiveId(selectedAgentId);
+      localStorage.setItem('sss_selected_agent', selectedAgentId);
+      refreshAgents(selectedAgentId);
+    }
+  }, [selectedAgentId]);
+
+  const currentAgent = agents.find((a) =>
+    a.id === activeId ||
+    a._id === activeId ||
+    a.name === activeId ||
+    a.id === selectedAgentId ||
+    a._id === selectedAgentId ||
+    a.name === selectedAgentId ||
+    (a.fullName && activeId && (a.fullName.toLowerCase() === activeId.toLowerCase() || activeId.toLowerCase().includes(a.name.toLowerCase()))) ||
+    (a.fullName && selectedAgentId && (a.fullName.toLowerCase() === selectedAgentId.toLowerCase() || selectedAgentId.toLowerCase().includes(a.name.toLowerCase())))
+  ) || agents[0] || null;
 
   return (
     <header className="h-14 flex-shrink-0 border-b border-[#202B40] bg-[#070A12] px-6 flex items-center justify-between sticky top-0 z-30">
@@ -60,8 +117,15 @@ export const Topbar: React.FC<TopbarProps> = ({
             <Bot className="h-3.5 w-3.5" />
           </div>
           <select
-            value={selectedAgentId}
-            onChange={(e) => onSelectAgent(e.target.value)}
+            value={currentAgent?.id || activeId || selectedAgentId}
+            onFocus={() => refreshAgents()}
+            onChange={(e) => {
+              const val = e.target.value;
+              setActiveId(val);
+              onSelectAgent(val);
+              localStorage.setItem('sss_selected_agent', val);
+              window.dispatchEvent(new CustomEvent('sss_agents_changed', { detail: { agentId: val } }));
+            }}
             className="appearance-none bg-[#0C111C] hover:bg-[#111827] border border-[#202B40] rounded-lg py-1.5 pl-8 pr-7 text-xs font-medium text-[#F5F7FF] focus:outline-none focus:border-[#00D4FF] focus:ring-1 focus:ring-[rgba(0,212,255,0.15)] transition-all cursor-pointer"
           >
             {agents.length === 0 ? (

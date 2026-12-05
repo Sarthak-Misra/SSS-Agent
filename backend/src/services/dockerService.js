@@ -228,7 +228,10 @@ export class DockerService {
     cpuQuota,
     readOnly = true,
     workspaceDir = null,
+    workingDir = null,
     binds = [],
+    exposedPorts = null,
+    publishAllPorts = true,
   }) {
     if (!await this.isAvailable()) {
       throw new Error('Docker daemon is not available on this host.');
@@ -262,6 +265,7 @@ export class DockerService {
       SecurityOpt: ['no-new-privileges:true'],
       Tmpfs: {
         '/tmp': 'rw,noexec,nosuid,size=65536k', // 64MB writable tmpfs
+        '/home/node/.npm': 'rw,noexec,nosuid,size=16384k', // writable npm log/cache directory
       },
       Binds: effectiveBinds,
       ExtraHosts: ['host.docker.internal:host-gateway'],
@@ -272,10 +276,26 @@ export class DockerService {
           'max-file': '1',
         },
       },
+      PublishAllPorts: publishAllPorts !== false,
       AutoRemove: false,
     };
 
-    const container = await this.docker.createContainer({
+    // Dynamically expose ports from environment variables (e.g. PORT=9090, SERVER_PORT=8888) and standard ranges
+    const effectiveExposedPorts = { ...(exposedPorts || {}) };
+    for (const envItem of (env || [])) {
+      const match = String(envItem).match(/^(?:PORT|SERVER_PORT|APP_PORT|HTTP_PORT)=(\d+)/i);
+      if (match) {
+        effectiveExposedPorts[`${match[1]}/tcp`] = {};
+      }
+    }
+    const standardPorts = ['3000', '5000', '5001', '8000', '8080', '8001', '8081', '4000', '4200', '5005', '5553', '7860', '8501', '8888', '9000', '9090'];
+    for (const p of standardPorts) {
+      if (!effectiveExposedPorts[`${p}/tcp`]) {
+        effectiveExposedPorts[`${p}/tcp`] = {};
+      }
+    }
+
+    const containerParams = {
       Image: image,
       name: containerName,
       Cmd: cmd,
@@ -286,11 +306,18 @@ export class DockerService {
       Tty: true,
       OpenStdin: false,
       HostConfig: hostConfig,
+      ExposedPorts: effectiveExposedPorts,
       Labels: {
         's3-agent': 'sandbox',
         'created-at': new Date().toISOString(),
       },
-    });
+    };
+
+    if (workingDir) {
+      containerParams.WorkingDir = workingDir;
+    }
+
+    const container = await this.docker.createContainer(containerParams);
 
     return container;
   }
@@ -370,7 +397,11 @@ export class DockerService {
     name,
     memoryLimitBytes,
     workspaceDir = null,
+    workingDir = null,
     binds = [],
+    exposedPorts = null,
+    publishAllPorts = true,
+    onRunning = null,
   }) {
     let container = null;
     let timeoutTimer = null;
@@ -386,7 +417,10 @@ export class DockerService {
         name,
         memoryLimitBytes,
         workspaceDir,
+        workingDir,
         binds,
+        exposedPorts,
+        publishAllPorts,
       });
 
       await this.startContainer(container);
@@ -414,7 +448,53 @@ export class DockerService {
         };
       });
 
-      const outcome = await Promise.race([waitPromise, timeoutPromise]);
+      const promises = [waitPromise, timeoutPromise];
+
+      if (typeof onRunning === 'function') {
+        const runningPromise = Promise.resolve().then(async () => {
+          return await onRunning(container, {
+            getLogs: () => this.getContainerLogs(container),
+            inspect: () => container.inspect(),
+          });
+        }).then(async (interactionOutcome) => {
+          clearTimeout(timeoutTimer);
+          const logs = await this.getContainerLogs(container).catch(() => '');
+          this.stopContainer(container, 1).catch(() => {});
+
+          if (!interactionOutcome) {
+            return {
+              timedOut: false,
+              exitCode: 0,
+              logs,
+              executionTimeMs: Date.now() - startTime,
+              interaction: null,
+            };
+          }
+
+          return {
+            timedOut: false,
+            exitCode: interactionOutcome.exitCode ?? 0,
+            logs: interactionOutcome.stdoutAppend ? `${logs}\n${interactionOutcome.stdoutAppend}` : logs,
+            executionTimeMs: Date.now() - startTime,
+            interaction: interactionOutcome,
+          };
+        }).catch((err) => {
+          console.warn('[dockerService] onRunning interaction notice:', err.message);
+          clearTimeout(timeoutTimer);
+          this.stopContainer(container, 1).catch(() => {});
+          return {
+            timedOut: false,
+            exitCode: 0,
+            logs: '',
+            executionTimeMs: Date.now() - startTime,
+            interaction: null,
+          };
+        });
+
+        promises.push(runningPromise);
+      }
+
+      const outcome = await Promise.race(promises);
 
       if (outcome.timedOut || timedOut) {
         const partialLogs = await this.getContainerLogs(container).catch(() => '');

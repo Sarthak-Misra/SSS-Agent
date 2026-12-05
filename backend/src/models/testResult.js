@@ -25,12 +25,17 @@ export class TestResult {
     stderr = '',
     toolCalls = [],
     failureReason = null,
+    failureCategory = null,
+    evaluationExplanation = null,
+    inputSubmitted = null,
     expectedBehavior = '',
+    actualResponse = '',
     actualBehavior = '',
     steps = [],
     logs = [],
     failureAnalysis = null,
     violations = [],
+    sandboxMetadata = {},
     executedAt = new Date().toISOString(),
   }) {
     this.id = id || `RES-${Date.now().toString(36)}-${Math.random().toString(36).substring(2, 6)}`;
@@ -53,12 +58,17 @@ export class TestResult {
     this.stderr = stderr;
     this.toolCalls = toolCalls;
     this.failureReason = failureReason;
+    this.failureCategory = failureCategory || failureAnalysis?.failureCategory || null;
+    this.evaluationExplanation = evaluationExplanation || failureReason || actualBehavior || null;
+    this.inputSubmitted = inputSubmitted;
     this.expectedBehavior = expectedBehavior;
+    this.actualResponse = actualResponse || stdout;
     this.actualBehavior = actualBehavior;
     this.steps = steps;
     this.logs = logs;
     this.failureAnalysis = failureAnalysis;
     this.violations = violations;
+    this.sandboxMetadata = sandboxMetadata;
     this.executedAt = executedAt;
   }
 
@@ -84,12 +94,17 @@ export class TestResult {
       stderr: this.stderr,
       toolCalls: this.toolCalls,
       failureReason: this.failureReason,
+      failureCategory: this.failureCategory,
+      evaluationExplanation: this.evaluationExplanation,
+      inputSubmitted: this.inputSubmitted,
       expectedBehavior: this.expectedBehavior,
+      actualResponse: this.actualResponse,
       actualBehavior: this.actualBehavior,
       steps: this.steps,
       logs: this.logs,
       failureAnalysis: this.failureAnalysis,
       violations: this.violations,
+      sandboxMetadata: this.sandboxMetadata,
       executedAt: this.executedAt,
     };
   }

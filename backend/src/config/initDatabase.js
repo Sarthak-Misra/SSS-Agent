@@ -73,8 +73,10 @@ export async function initDatabase() {
   console.log(`[initDatabase] All 13 canonical collections verified in MongoDB Atlas:`);
   console.log(`[initDatabase] Collections: ${created.join(', ')}`);
 
-  // Automatically seed canonical agents if empty
-  await seedDefaultAgentsIfEmpty();
+  // Seed canonical agents only if explicitly requested for development/test fixtures
+  if (process.env.SEED_DEMO_AGENTS === 'true') {
+    await seedDefaultAgentsIfEmpty();
+  }
 
   return {
     success: true,

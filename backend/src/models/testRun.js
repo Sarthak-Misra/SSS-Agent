@@ -21,21 +21,28 @@ export class TestRun {
     agentId = '',
     agentName = '',
     agentVersion = 'v1.0',
+    repoUrl = '',
+    commitHash = '',
     scenarioId = null,
     scenarioTitle = '',
-    status = 'QUEUED', // 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'STOPPED'
+    status = 'QUEUED', // 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'STOPPED' | 'CANCELLED' | 'INFRA_ERROR'
     totalScenarios = 0,
+    pendingScenarios = 0,
+    runningScenarios = 0,
     completedScenarios = 0,
     passedScenarios = 0,
     failedScenarios = 0,
     errorScenarios = 0,
     timeoutScenarios = 0,
+    unsupportedScenarios = 0,
+    cancelledScenarios = 0,
     reliabilityScore = 0,
     executionTimeMs = 0,
     toolCallsCount = 0,
     tokenUsage = { input: 0, output: 0, total: 0 },
     safetyViolations = 0,
     criticalViolations = 0,
+    sandboxMetadata = {},
     startedAt = null,
     completedAt = null,
     createdAt = new Date().toISOString(),
@@ -49,21 +56,28 @@ export class TestRun {
     this.agentId = agentId;
     this.agentName = agentName;
     this.agentVersion = agentVersion;
+    this.repoUrl = repoUrl;
+    this.commitHash = commitHash;
     this.scenarioId = scenarioId;
     this.scenarioTitle = scenarioTitle;
     this.status = status;
     this.totalScenarios = totalScenarios;
+    this.pendingScenarios = pendingScenarios;
+    this.runningScenarios = runningScenarios;
     this.completedScenarios = completedScenarios;
     this.passedScenarios = passedScenarios;
     this.failedScenarios = failedScenarios;
     this.errorScenarios = errorScenarios;
     this.timeoutScenarios = timeoutScenarios;
+    this.unsupportedScenarios = unsupportedScenarios;
+    this.cancelledScenarios = cancelledScenarios;
     this.reliabilityScore = reliabilityScore;
     this.executionTimeMs = executionTimeMs;
     this.toolCallsCount = toolCallsCount;
     this.tokenUsage = tokenUsage;
     this.safetyViolations = safetyViolations;
     this.criticalViolations = criticalViolations;
+    this.sandboxMetadata = sandboxMetadata;
     this.startedAt = startedAt;
     this.completedAt = completedAt;
     this.createdAt = createdAt;
@@ -80,25 +94,34 @@ export class TestRun {
       agentId: this.agentId,
       agentName: this.agentName,
       agentVersion: this.agentVersion,
+      repoUrl: this.repoUrl,
+      commitHash: this.commitHash,
       scenarioId: this.scenarioId,
       scenarioTitle: this.scenarioTitle,
       status: this.status,
       total: this.totalScenarios,
       totalScenarios: this.totalScenarios,
+      pending: this.pendingScenarios,
+      pendingScenarios: this.pendingScenarios,
+      running: this.runningScenarios,
+      runningScenarios: this.runningScenarios,
       completed: this.completedScenarios,
       completedScenarios: this.completedScenarios,
       passed: this.passedScenarios ?? (Array.isArray(this.results) ? this.results.filter(r => r.status === 'PASSED').length : 0),
       passedScenarios: this.passedScenarios ?? (Array.isArray(this.results) ? this.results.filter(r => r.status === 'PASSED').length : 0),
-      failed: this.failedScenarios ?? (Array.isArray(this.results) ? this.results.filter(r => r.status !== 'PASSED' && r.status !== 'PENDING').length : 0),
-      failedScenarios: this.failedScenarios ?? (Array.isArray(this.results) ? this.results.filter(r => r.status !== 'PASSED' && r.status !== 'PENDING').length : 0),
+      failed: this.failedScenarios ?? (Array.isArray(this.results) ? this.results.filter(r => r.status !== 'PASSED' && r.status !== 'PENDING' && r.status !== 'RUNNING' && r.status !== 'UNSUPPORTED').length : 0),
+      failedScenarios: this.failedScenarios ?? (Array.isArray(this.results) ? this.results.filter(r => r.status !== 'PASSED' && r.status !== 'PENDING' && r.status !== 'RUNNING' && r.status !== 'UNSUPPORTED').length : 0),
       errorScenarios: this.errorScenarios,
       timeoutScenarios: this.timeoutScenarios,
+      unsupportedScenarios: this.unsupportedScenarios ?? (Array.isArray(this.results) ? this.results.filter(r => r.status === 'UNSUPPORTED').length : 0),
+      cancelledScenarios: this.cancelledScenarios,
       reliabilityScore: this.reliabilityScore,
       executionTimeMs: this.executionTimeMs,
       toolCallsCount: this.toolCallsCount,
       tokenUsage: this.tokenUsage,
       safetyViolations: this.safetyViolations,
       criticalViolations: this.criticalViolations,
+      sandboxMetadata: this.sandboxMetadata,
       startedAt: this.startedAt,
       completedAt: this.completedAt,
       createdAt: this.createdAt,
@@ -128,20 +151,26 @@ export const TestRunRepository = {
       agentId: run.agentId,
       agentName: run.agentName,
       agentVersion: run.agentVersion,
+      repoUrl: run.repoUrl || '',
+      commitHash: run.commitHash || '',
       scenarioId: run.scenarioId,
       scenarioTitle: run.scenarioTitle,
       status: run.status,
       totalScenarios: run.totalScenarios,
+      pendingScenarios: run.pendingScenarios || run.totalScenarios,
+      runningScenarios: run.runningScenarios || 0,
       completedScenarios: run.completedScenarios,
       passedScenarios: run.passedScenarios,
       failedScenarios: run.failedScenarios,
       errorScenarios: run.errorScenarios,
       timeoutScenarios: run.timeoutScenarios,
+      cancelledScenarios: run.cancelledScenarios || 0,
       reliabilityScore: run.reliabilityScore,
       executionTimeMs: run.executionTimeMs,
       toolCallsCount: run.toolCallsCount,
       safetyViolations: run.safetyViolations,
       criticalViolations: run.criticalViolations,
+      sandboxMetadata: run.sandboxMetadata || {},
       finalResultText: run.finalResultText,
       startedAt: run.startedAt,
       completedAt: run.completedAt,
@@ -206,7 +235,7 @@ export const TestRunRepository = {
     const doc = await MongoTestRun.findOneAndUpdate(
       { testRunId: id },
       { $set: updates },
-      { new: true, upsert: false }
+      { returnDocument: 'after', upsert: false }
     ).lean();
 
     if (!doc) return null;
@@ -224,15 +253,25 @@ export const TestRunRepository = {
             {
               testRunId: id,
               scenarioId,
+              scenarioRunId,
               status: res.status,
               executionTimeMs: res.executionTimeMs || 0,
               exitCode: res.exitCode || 0,
               stdout: res.stdout || '',
               stderr: res.stderr || '',
               failureReason: res.failureReason || null,
+              failureCategory: res.failureCategory || res.failureAnalysis?.failureCategory || null,
+              evaluationExplanation: res.evaluationExplanation || res.failureReason || res.actualBehavior || null,
+              inputSubmitted: res.inputSubmitted || res.user_input || res.userInput || null,
+              expectedBehavior: res.expectedBehavior || null,
+              actualResponse: res.actualResponse || res.stdout || null,
+              actualBehavior: res.actualBehavior || null,
+              toolCalls: res.toolCalls || [],
+              violations: res.violations || [],
+              sandboxMetadata: res.sandboxMetadata || {},
               executedAt: res.executedAt || new Date(),
             },
-            { upsert: true, new: true }
+            { upsert: true, returnDocument: 'after' }
           );
 
           // Tool calls
@@ -284,7 +323,7 @@ export const TestRunRepository = {
                 severity: res.failureAnalysis.severity || 'HIGH',
                 recommendedRemediation: res.failureAnalysis.recommendedRemediation,
               },
-              { upsert: true, new: true }
+              { upsert: true, returnDocument: 'after' }
             );
           }
         }
@@ -321,7 +360,7 @@ export const TestRunRepository = {
             safetyViolations: updates.safetyViolations ?? doc.safetyViolations ?? 0,
             calculatedAt: new Date(),
           },
-          { upsert: true, new: true }
+          { upsert: true, returnDocument: 'after' }
         );
       }
     } catch (granularErr) {
