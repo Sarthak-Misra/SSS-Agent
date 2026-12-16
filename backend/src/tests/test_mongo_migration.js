@@ -63,14 +63,14 @@ async function runMigrationTests() {
   }
   assert(createUnavailableCaught, 'create throws DATABASE_UNAVAILABLE when disconnected');
 
-  // Verify backend/data/test_runs.json does NOT exist at runtime
+  // Verify backend/data/test_runs.json and static mock files do NOT exist at runtime
   const jsonPath = path.join(projectRoot, 'backend', 'data', 'test_runs.json');
   assert(!fs.existsSync(jsonPath), 'backend/data/test_runs.json does NOT exist at runtime');
 
-  // 2. ARCHIVE VERIFICATION
-  console.log('\n[Test 2] Archive Integrity');
+  // 2. STATIC ARCHIVE REMOVAL VERIFICATION
+  console.log('\n[Test 2] Static Mock / Archive Removal Check');
   const archivePath = path.join(projectRoot, 'backend', 'data', 'archive', 'test_runs.json');
-  assert(fs.existsSync(archivePath), 'Historical test_runs.json safely preserved in backend/data/archive/');
+  assert(!fs.existsSync(archivePath), 'Static archive test_runs.json cleanly removed');
 
   // 3. SCHEMA & MODEL VERIFICATION
   console.log('\n[Test 3] Canonical Mongoose 13 Models Verification');

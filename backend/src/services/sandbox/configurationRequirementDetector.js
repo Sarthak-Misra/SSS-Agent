@@ -25,9 +25,9 @@ export class ConfigurationRequirementDetector {
   ]);
 
   static SECRET_REGEX = /(key|secret|token|password|auth|private|cert|credential|bearer)/i;
-  static URL_REGEX = /(url|uri|endpoint|dsn|host|webhook|address)/i;
-  static NUMBER_REGEX = /(port|timeout|max|min|limit|retries|delay|count|ttl|size)/i;
-  static BOOLEAN_REGEX = /(enable|disable|debug|use_|is_|flag|dry_run|verbose|headless)/i;
+  static URL_REGEX = /(?:^|_)(url|uri|endpoint|dsn|webhook)(?:_|$)/i;
+  static NUMBER_REGEX = /(?:^|_)(port|timeout|max|min|limit|retries|delay|count|ttl|size)(?:_|$)/i;
+  static BOOLEAN_REGEX = /(?:^|_)(enable|enabled|disable|disabled|debug|use|is|flag|dry_run|verbose|headless)(?:_|$)/i;
 
   /**
    * Analyzes a repository workspace directory and produces a dynamic requirement schema.
@@ -149,6 +149,14 @@ export class ConfigurationRequirementDetector {
 
     const requiresUserInput = userRequirements.some(r => r.required && r.classification === this.CLASSIFICATIONS.REQUIRED_USER_INPUT);
 
+    // Collect custom env keys already present in existingEnv that were not detected in repo
+    const customEnv = {};
+    for (const [k, v] of Object.entries(existingEnv || {})) {
+      if (!requirementsMap.has(k) && v !== undefined && String(v).trim() !== '') {
+        customEnv[k] = v;
+      }
+    }
+
     return {
       requiresUserInput,
       totalDetected: allRequirements.length,
@@ -158,6 +166,7 @@ export class ConfigurationRequirementDetector {
       autoDetected,
       mockableServices,
       allRequirements,
+      customEnv,
     };
   }
 
@@ -363,14 +372,72 @@ export class ConfigurationRequirementDetector {
           item.sources.push('source_code');
           item.detectedLocations.push(`${cf.relativePath}`);
 
-          // Check if followed by || default
+          // Check if followed by || default or ?? default
           const subIdx = m.index + m[0].length;
           const following = content.slice(subIdx, subIdx + 50);
-          const defaultMatch = following.match(/^\s*\|\|\s*['"]([^'"]+)['"]/);
+          const defaultMatch = following.match(/^\s*(?:\|\||\?\?)\s*['"]([^'"]+)['"]/);
           if (defaultMatch) {
             item.defaultValue = defaultMatch[1];
             item.required = false;
           } else if (item.sensitive) {
+            item.required = true;
+          }
+        }
+
+        // Node.js process.env['VAR'] / process.env["VAR"]
+        const jsBracketMatches = content.matchAll(/process\.env\[['"]([A-Z0-9_]{2,})['"]\]/g);
+        for (const m of jsBracketMatches) {
+          const varName = m[1];
+          if (this.SYSTEM_ENV_VARS.has(varName)) continue;
+          const item = getOrCreate(varName);
+          item.sources.push('source_code');
+          item.detectedLocations.push(`${cf.relativePath}`);
+          if (item.sensitive) {
+            item.required = true;
+          }
+        }
+
+        // Node.js destructuring: const { VAR1, VAR2 = 'default' } = process.env
+        const jsDestructMatches = content.matchAll(/\{\s*([^}\n;]+)\s*\}\s*=\s*process\.env/g);
+        for (const m of jsDestructMatches) {
+          const parts = m[1].split(',');
+          for (const part of parts) {
+            const nameMatch = part.trim().match(/^([A-Z0-9_]{2,})(?:\s*=\s*['"]([^'"]*)['"])?/);
+            if (!nameMatch) continue;
+            const varName = nameMatch[1];
+            if (this.SYSTEM_ENV_VARS.has(varName)) continue;
+            const item = getOrCreate(varName);
+            item.sources.push('source_code');
+            item.detectedLocations.push(`${cf.relativePath}`);
+            if (nameMatch[2] !== undefined) {
+              item.defaultValue = nameMatch[2];
+              item.required = false;
+            } else if (item.sensitive) {
+              item.required = true;
+            }
+          }
+        }
+
+        // JS throw/exit if !process.env.VAR
+        const jsRequiredMatches = content.matchAll(/if\s*\(\s*!process\.env\.([A-Z0-9_]{2,})\s*\)\s*(?:\{?\s*(?:throw|process\.exit|return))/g);
+        for (const m of jsRequiredMatches) {
+          const varName = m[1];
+          if (this.SYSTEM_ENV_VARS.has(varName)) continue;
+          const item = getOrCreate(varName);
+          item.sources.push('source_code');
+          item.detectedLocations.push(`${cf.relativePath}`);
+          item.required = true;
+        }
+
+        // Vite / frontend import.meta.env.VITE_VAR
+        const viteMatches = content.matchAll(/import\.meta\.env\.([A-Z0-9_]{2,})/g);
+        for (const m of viteMatches) {
+          const varName = m[1];
+          if (this.SYSTEM_ENV_VARS.has(varName) || ['MODE', 'BASE_URL', 'PROD', 'DEV', 'SSR'].includes(varName)) continue;
+          const item = getOrCreate(varName);
+          item.sources.push('source_code');
+          item.detectedLocations.push(`${cf.relativePath}`);
+          if (item.sensitive) {
             item.required = true;
           }
         }

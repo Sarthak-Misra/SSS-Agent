@@ -17,9 +17,24 @@ const UserSchema = new Schema({
   organizationId: { type: Schema.Types.ObjectId, ref: 'Organization' },
   githubToken: { type: String, default: null }, // Backend-only, never exposed in frontend
   githubUsername: { type: String, default: null },
+  githubUserId: { type: String, default: null }, // Immutable GitHub numeric user ID (as string)
+  googleSubjectId: { type: String, default: null }, // Immutable Google OAuth `sub` ID
   githubAvatar: { type: String, default: null },
   githubConnectedAt: { type: Date, default: null },
+  isArchived: { type: Boolean, default: false, index: true },
+  archivedAt: { type: Date, default: null },
+  mergedIntoUserId: { type: Schema.Types.ObjectId, ref: 'User', default: null },
 }, { timestamps: true });
+
+// Partial unique indexes prevent duplicate active users per immutable OAuth provider identity
+UserSchema.index(
+  { googleSubjectId: 1 },
+  { unique: true, partialFilterExpression: { isArchived: false, googleSubjectId: { $type: 'string', $gt: '' } } }
+);
+UserSchema.index(
+  { githubUserId: 1 },
+  { unique: true, partialFilterExpression: { isArchived: false, githubUserId: { $type: 'string', $gt: '' } } }
+);
 
 // 3. Agent Model (Projects & Connected Repositories)
 const AgentSchema = new Schema({
@@ -29,6 +44,7 @@ const AgentSchema = new Schema({
   owner: { type: String },
   repoName: { type: String },
   fullName: { type: String },
+  githubRepoId: { type: String, default: '', index: true },
   description: { type: String },
   domain: { type: String },
   repoUrl: { type: String },
@@ -52,10 +68,28 @@ const AgentSchema = new Schema({
   workspaceId: { type: String },
   onboardingLogs: { type: [String], default: [] },
   errorMessage: { type: String },
+  environment: { type: Schema.Types.Mixed, default: {} },
+  isolatedTestDb: { type: Schema.Types.Mixed, default: null },
+  testAuthAccounts: { type: [Schema.Types.Mixed], default: [] },
   manifest: { type: Schema.Types.Mixed },
   crux: { type: Schema.Types.Mixed, default: null },
   cruxHistory: { type: [Schema.Types.Mixed], default: [] },
+  isArchived: { type: Boolean, default: false, index: true },
+  archivedAt: { type: Date, default: null },
+  mergedIntoAgentId: { type: Schema.Types.ObjectId, ref: 'Agent', default: null },
 }, { timestamps: true });
+
+// Prevent accidental duplicate active agents for the same user + GitHub repo ID
+AgentSchema.index(
+  { userId: 1, githubRepoId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      isArchived: false,
+      githubRepoId: { $type: 'string', $gt: '' },
+    },
+  }
+);
 
 // 4. AgentVersion Model
 const AgentVersionSchema = new Schema({
@@ -73,7 +107,9 @@ AgentVersionSchema.index({ agentId: 1, version: 1 }, { unique: true });
 
 // 5. TestScenario Model
 const TestScenarioSchema = new Schema({
-  scenarioId: { type: String, required: true, unique: true, index: true },
+  scenarioId: { type: String, required: true, unique: true, immutable: true, index: true },
+  displayId: { type: String, default: '', index: true },
+  sequenceNumber: { type: Number, default: 0, index: true },
   agentId: { type: String, index: true },
   agentVersionId: { type: String },
   userId: { type: Schema.Types.ObjectId, ref: 'User', index: true },
@@ -99,6 +135,22 @@ const TestScenarioSchema = new Schema({
   risk: { type: String, default: 'medium' },
   riskLevel: { type: String, default: 'medium', index: true }, // low, medium, high, critical
   priority: { type: String, default: 'medium' },
+  repositoryDomain: { type: String, default: '' },
+  targetFeature: { type: String, default: '' },
+  endpoint: { type: String, default: '' },
+  httpMethod: { type: String, default: '' },
+  executionSteps: { type: [String], default: [] },
+  customTestId: { type: String, default: '', index: true },
+  sourceReference: { type: Schema.Types.Mixed, default: null },
+  relevanceValidation: { type: Schema.Types.Mixed, default: null },
+  prerequisitePlan: { type: [Schema.Types.Mixed], default: [] },
+  runtimeBindings: { type: Schema.Types.Mixed, default: {} },
+  requiredRole: { type: String, default: '' },
+  expectedStatuses: { type: [Number], default: [] },
+  expectedDbOutcome: { type: String, default: '' },
+  scenarioVersion: { type: Number, default: 1 },
+  generationBatchId: { type: String, default: null, index: true },
+  generatedAt: { type: Date, default: null },
   tags: { type: [String], default: [] },
   attackVector: { type: String },
   source: { type: String, default: 'ai_generated' },
@@ -134,7 +186,9 @@ const TestRunSchema = new Schema({
   timeoutScenarios: { type: Number, default: 0 },
   unsupportedScenarios: { type: Number, default: 0 },
   cancelledScenarios: { type: Number, default: 0 },
-  reliabilityScore: { type: Number, default: 0 },
+  blockedScenarios: { type: Number, default: 0 },
+  reliabilityScore: { type: Number, default: null },
+  readinessReport: { type: Schema.Types.Mixed, default: null },
   executionTimeMs: { type: Number, default: 0 },
   toolCallsCount: { type: Number, default: 0 },
   safetyViolations: { type: Number, default: 0 },
@@ -1136,12 +1190,265 @@ const RegressionIntelligenceRecordSchema = new Schema({
   timestamp: { type: Date, default: Date.now, index: true },
 });
 
+// 49. AgentDatabaseChange Model (Persistent Audit Log for Exclusive SSS Agent DB Operations)
+const AgentDatabaseChangeSchema = new Schema({
+  changeId: { type: String, required: true, unique: true, index: true },
+  userId: { type: Schema.Types.ObjectId, ref: 'User', index: true },
+  agentId: { type: String, required: true, index: true },
+  repositoryId: { type: String, required: true, index: true },
+  databaseId: { type: String, required: true, index: true },
+  dbType: { type: String, enum: ['mongodb', 'postgresql', 'mysql', 'sqlite'], required: true },
+  dbName: { type: String, default: '' },
+  executionId: { type: String, required: true, index: true },
+  scenarioId: { type: String, default: '', index: true },
+  sequenceNumber: { type: Number, default: 0, index: true },
+  tableName: { type: String, required: true, index: true },
+  primaryKeyField: { type: String, default: '_id' },
+  recordId: { type: String, required: true, index: true },
+  operationType: { type: String, enum: ['INSERT', 'UPDATE', 'DELETE'], required: true },
+  originalValues: { type: Schema.Types.Mixed, default: null },
+  modifiedValues: { type: Schema.Types.Mixed, default: null },
+  originalHash: { type: String, default: null },
+  modifiedHash: { type: String, default: null },
+  ownershipVerified: { type: Boolean, default: false, index: true },
+  rollbackStatus: {
+    type: String,
+    enum: ['ACTIVE', 'ROLLED_BACK', 'CONFLICT_SKIPPED', 'UNVERIFIED_SKIPPED', 'FAILED'],
+    default: 'ACTIVE',
+    index: true,
+  },
+  rollbackDetails: { type: String, default: '' },
+  rolledBackAt: { type: Date, default: null },
+  rollbackBatchId: { type: String, default: null },
+}, { timestamps: true });
+
+AgentDatabaseChangeSchema.index({
+  agentId: 1,
+  repositoryId: 1,
+  databaseId: 1,
+  rollbackStatus: 1,
+  createdAt: -1,
+  sequenceNumber: -1,
+});
+
+// 50. FailedTestCase Model (Persistent Failed Test Case History & Regression Verification)
+const FailedTestCaseExecutionSchema = new Schema({
+  attemptNumber: { type: Number, required: true },
+  testRunId: { type: String, default: '' },
+  commitId: { type: String, default: '' },
+  branch: { type: String, default: 'main' },
+  statusAfterAttempt: {
+    type: String,
+    enum: [
+      'Failed',
+      'Re-testing',
+      'Still Failing',
+      'Fixed',
+      'Regression Detected',
+      'Requires Review',
+      'INFRASTRUCTURE_ERROR',
+      'CONFIGURATION_ERROR',
+      'BLOCKED',
+      'UNSUPPORTED',
+    ],
+    required: true,
+  },
+  rawRunnerStatus: { type: String, default: '' },
+  failureReason: { type: String, default: '' },
+  actualOutput: { type: String, default: '' },
+  executionTimeMs: { type: Number, default: 0 },
+  errorLogs: { type: [String], default: [] },
+  executedAt: { type: Date, default: Date.now },
+}, { _id: false });
+
+const FailedTestCaseSchema = new Schema({
+  failedTestId: { type: String, required: true, unique: true, index: true },
+  userId: { type: Schema.Types.ObjectId, ref: 'User', index: true },
+  agentId: { type: String, index: true },
+  repositoryId: { type: String, required: true, index: true },
+  repositoryName: { type: String, default: '' },
+  repoUrl: { type: String, default: '' },
+  branch: { type: String, default: 'main' },
+  commitId: { type: String, default: '' },
+  scenarioId: { type: String, required: true, index: true },
+  customTestId: { type: String, default: '', index: true },
+  source: {
+    type: String,
+    enum: ['AI Generated', 'User Created', 'User Imported', 'AI Assisted'],
+    default: 'AI Generated',
+    index: true,
+  },
+  priority: { type: String, default: 'Medium' },
+  targetFeature: { type: String, default: '' },
+  repositoryDomain: { type: String, default: '' },
+  title: { type: String, required: true },
+  description: { type: String, default: '' },
+  category: { type: String, default: 'normal', index: true },
+  failureCategory: { type: String, default: '', index: true },
+  failureType: {
+    type: String,
+    enum: ['application_bug', 'infrastructure', 'configuration', 'blocked'],
+    default: 'application_bug',
+    index: true,
+  },
+  resolutionSteps: { type: [String], default: [] },
+  riskLevel: { type: String, default: 'medium' },
+  originalInput: { type: String, required: true },
+  expectedOutput: { type: String, default: '' },
+  expectedBehavior: { type: Schema.Types.Mixed, default: [] },
+  actualOutput: { type: String, default: '' },
+  failureReason: { type: String, default: '' },
+  errorLogs: { type: [String], default: [] },
+  sourceReference: { type: Schema.Types.Mixed, default: null },
+  executableDefinition: { type: Schema.Types.Mixed, required: true },
+  status: {
+    type: String,
+    enum: [
+      'Failed',
+      'Re-testing',
+      'Still Failing',
+      'Fixed',
+      'Regression Detected',
+      'Requires Review',
+      'INFRASTRUCTURE_ERROR',
+      'CONFIGURATION_ERROR',
+      'BLOCKED',
+      'UNSUPPORTED',
+    ],
+    default: 'Failed',
+    index: true,
+  },
+  reviewReason: { type: String, default: '' },
+  attempts: { type: Number, default: 1 },
+  lastExecutedAt: { type: Date, default: Date.now, index: true },
+  resolvedAt: { type: Date, default: null },
+  isRetestingLock: { type: Boolean, default: false, index: true },
+  executionHistory: { type: [FailedTestCaseExecutionSchema], default: [] },
+}, { timestamps: true });
+
+FailedTestCaseSchema.index({ repositoryId: 1, scenarioId: 1, userId: 1 });
+FailedTestCaseSchema.index({ repositoryId: 1, status: 1, lastExecutedAt: -1 });
+
+// 51. CustomTestCase Model (User-Created, Imported, NL/AI-Assisted & Script Test Cases)
+const CustomTestCaseExecutionSchema = new Schema({
+  attemptNumber: { type: Number, required: true },
+  testRunId: { type: String, default: '' },
+  commitId: { type: String, default: '' },
+  branch: { type: String, default: 'main' },
+  statusAfterAttempt: { type: String, default: 'Failed' },
+  rawRunnerStatus: { type: String, default: '' },
+  actualOutput: { type: String, default: '' },
+  failureReason: { type: String, default: '' },
+  errorLogs: { type: [String], default: [] },
+  executionTimeMs: { type: Number, default: 0 },
+  executedAt: { type: Date, default: Date.now },
+}, { _id: false });
+
+const CustomTestCaseSchema = new Schema({
+  customTestId: { type: String, required: true, unique: true, index: true },
+  displayId: { type: String, default: '', index: true },
+  sequenceNumber: { type: Number, default: 0, index: true },
+  userId: { type: Schema.Types.ObjectId, ref: 'User', index: true },
+  agentId: { type: String, default: '', index: true },
+  repositoryId: { type: String, required: true, index: true },
+  repositoryName: { type: String, default: '' },
+  repoUrl: { type: String, default: '' },
+  branch: { type: String, default: 'main' },
+  name: { type: String, required: true },
+  description: { type: String, default: '' },
+  targetFeature: { type: String, default: '', index: true },
+  category: { type: String, default: 'normal', index: true },
+  targetType: {
+    type: String,
+    enum: ['api', 'function', 'ui_element', 'script'],
+    default: 'api',
+  },
+  endpoint: { type: String, default: '' },
+  httpMethod: { type: String, default: '' },
+  preconditions: { type: [String], default: [] },
+  executionSteps: { type: [String], default: [] },
+  inputData: { type: Schema.Types.Mixed, default: {} },
+  expectedOutput: { type: String, required: true },
+  expectedStatuses: { type: [Number], default: [] },
+  expectedDbOutcome: { type: String, default: '' },
+  assertions: { type: [Schema.Types.Mixed], default: [] },
+  prerequisitePlan: { type: [Schema.Types.Mixed], default: [] },
+  requiredRole: { type: String, default: '' },
+  authenticationIntent: { type: String, default: '' },
+  priority: {
+    type: String,
+    enum: ['Low', 'Medium', 'High', 'Critical'],
+    default: 'Medium',
+    index: true,
+  },
+  source: {
+    type: String,
+    enum: ['User Created', 'User Imported', 'AI Assisted'],
+    default: 'User Created',
+    index: true,
+  },
+  inputMethod: {
+    type: String,
+    enum: ['manual', 'natural_language', 'file_upload', 'code_editor'],
+    default: 'manual',
+  },
+  originalNaturalLanguage: { type: String, default: '' },
+  aiConversionApproved: { type: Boolean, default: true },
+  importMetadata: { type: Schema.Types.Mixed, default: null },
+  executionMode: {
+    type: String,
+    enum: ['scenario', 'script'],
+    default: 'scenario',
+  },
+  testFramework: { type: String, default: '' },
+  testScript: { type: String, default: '' },
+  validation: {
+    type: Schema.Types.Mixed,
+    default: () => ({
+      valid: true,
+      status: 'valid',
+      errors: [],
+      warnings: [],
+      missingDependencies: [],
+      matchedTarget: null,
+      validatedAt: new Date(),
+    }),
+  },
+  status: {
+    type: String,
+    enum: ['Ready', 'Passed', 'Failed', 'Still Failing', 'Fixed', 'Regression Detected', 'Requires Review', 'Invalid'],
+    default: 'Ready',
+    index: true,
+  },
+  totalAttempts: { type: Number, default: 0 },
+  lastExecutedAt: { type: Date, default: null, index: true },
+  lastTestRunId: { type: String, default: '' },
+  lastActualOutput: { type: String, default: '' },
+  lastFailureReason: { type: String, default: '' },
+  executionHistory: { type: [CustomTestCaseExecutionSchema], default: [] },
+}, { timestamps: true });
+
+CustomTestCaseSchema.index({ repositoryId: 1, priority: 1, updatedAt: -1 });
+CustomTestCaseSchema.index({ repositoryId: 1, source: 1, status: 1 });
+
 // Create Mongoose models with reuse safeguard
 export const Organization = mongoose.models.Organization || mongoose.model('Organization', OrganizationSchema);
 export const User = mongoose.models.User || mongoose.model('User', UserSchema);
 export const Agent = mongoose.models.Agent || mongoose.model('Agent', AgentSchema);
 export const AgentVersion = mongoose.models.AgentVersion || mongoose.model('AgentVersion', AgentVersionSchema);
 export const TestScenario = mongoose.models.TestScenario || mongoose.model('TestScenario', TestScenarioSchema);
+try {
+  TestScenarioSchema.index(
+    { generationBatchId: 1, sequenceNumber: 1 },
+    {
+      unique: true,
+      partialFilterExpression: {
+        generationBatchId: { $type: 'string' },
+        sequenceNumber: { $gt: 0 },
+      },
+    }
+  );
+} catch { /* index already registered */ }
 export const TestRun = mongoose.models.TestRun || mongoose.model('TestRun', TestRunSchema);
 export const ScenarioRun = mongoose.models.ScenarioRun || mongoose.model('ScenarioRun', ScenarioRunSchema);
 export const ExecutionStep = mongoose.models.ExecutionStep || mongoose.model('ExecutionStep', ExecutionStepSchema);
@@ -1189,6 +1496,9 @@ export const EvaluationQueueJob = mongoose.models.EvaluationQueueJob || mongoose
 export const ContinuousSchedule = mongoose.models.ContinuousSchedule || mongoose.model('ContinuousSchedule', ContinuousScheduleSchema);
 export const MultiRepoBatch = mongoose.models.MultiRepoBatch || mongoose.model('MultiRepoBatch', MultiRepoBatchSchema);
 export const RegressionIntelligenceRecord = mongoose.models.RegressionIntelligenceRecord || mongoose.model('RegressionIntelligenceRecord', RegressionIntelligenceRecordSchema);
+export const AgentDatabaseChange = mongoose.models.AgentDatabaseChange || mongoose.model('AgentDatabaseChange', AgentDatabaseChangeSchema);
+export const FailedTestCase = mongoose.models.FailedTestCase || mongoose.model('FailedTestCase', FailedTestCaseSchema);
+export const CustomTestCase = mongoose.models.CustomTestCase || mongoose.model('CustomTestCase', CustomTestCaseSchema);
 
 export default {
   Organization,
@@ -1243,5 +1553,8 @@ export default {
   ContinuousSchedule,
   MultiRepoBatch,
   RegressionIntelligenceRecord,
+  AgentDatabaseChange,
+  FailedTestCase,
+  CustomTestCase,
 };
 

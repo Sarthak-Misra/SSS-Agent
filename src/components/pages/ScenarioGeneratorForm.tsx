@@ -75,6 +75,9 @@ export const ScenarioGeneratorForm: React.FC<Props> = ({
   const [agentGoal, setAgentGoal] = useState('');
   const [systemPrompt, setSystemPrompt] = useState('');
   const [domain, setDomain] = useState('');
+  const [techStackDisplay, setTechStackDisplay] = useState('');
+  const [architectureTypeDisplay, setArchitectureTypeDisplay] = useState('');
+  const [implementedFeaturesDisplay, setImplementedFeaturesDisplay] = useState<string[]>([]);
   const [safetyConstraints, setSafetyConstraints] = useState('');
   const [businessRules, setBusinessRules] = useState('');
   const [knownLimitations, setKnownLimitations] = useState('');
@@ -94,43 +97,115 @@ export const ScenarioGeneratorForm: React.FC<Props> = ({
   const autoFillFromAgent = (agent: any) => {
     if (!agent) return;
 
-    const name = agent.name || agent.repoName || agent.fullName || 'SSS-Agent';
+    const manifest = agent.manifest || {};
+    const name = agent.name || agent.repoName || agent.fullName || 'Target Repository';
     setAgentName(name);
 
-    const rawDomain = agent.domain || agent.language || 'JavaScript / AI Agent';
-    setDomain(rawDomain.includes('Agent') ? rawDomain : `${rawDomain} / AI Agent`);
+    const archetype = manifest.archetype || agent.archetype || '';
+    const hasAgentInterface =
+      manifest.hasAgentInterface !== undefined
+        ? Boolean(manifest.hasAgentInterface)
+        : archetype
+          ? archetype === 'AI_AGENT'
+          : Boolean(agent.systemPrompt || (Array.isArray(agent.tools) && agent.tools.length > 0));
+
+    const framework = manifest.framework && manifest.framework !== 'custom' ? manifest.framework : '';
+    const language = agent.language || manifest.language || 'JavaScript';
+    const dbs: string[] = Array.isArray(manifest.databaseRequirements)
+      ? manifest.databaseRequirements.map((d: any) => (typeof d === 'string' ? d : d?.type || d?.name || '')).filter(Boolean)
+      : [];
+
+    const businessDomain = (agent.crux?.domain || '').trim();
+    const isFrameworkAsDomain =
+      !agent.domain ||
+      agent.domain.toLowerCase() === framework.toLowerCase() ||
+      agent.domain.toLowerCase() === language.toLowerCase() ||
+      /^(express|react|next\.?js|fastapi|flask|django|nest\.?js|node\.?js|javascript|typescript)(\s*\(.*\))?$/i.test(agent.domain.trim());
+
+    const resolvedBusinessDomain = businessDomain || (!isFrameworkAsDomain ? agent.domain : '') || 'General Software Application';
+    setDomain(resolvedBusinessDomain);
+
+    const stackItems = Array.from(new Set([
+      language,
+      framework,
+      ...dbs,
+    ].filter(Boolean)));
+    setTechStackDisplay(stackItems.join(', ') || language);
+    setArchitectureTypeDisplay(archetype || (hasAgentInterface ? 'AI_AGENT' : 'REST_API'));
+
+    const endpoints: any[] = Array.isArray(manifest.detectedEndpoints) ? manifest.detectedEndpoints : [];
+    const nonHealthEndpoints = endpoints.filter((e: any) => !/\/api\/health\b|\/healthz?\b/i.test(String(e?.path || '')));
+    const models: any[] = Array.isArray(manifest.detectedModels) ? manifest.detectedModels : [];
+
+    const cruxFeatures: string[] = Array.isArray(agent.crux?.implementedFeatures)
+      ? agent.crux.implementedFeatures.map((f: any) => (typeof f === 'string' ? f : f?.name || f?.title || '')).filter(Boolean)
+      : [];
+    const inferredFeatureModules = Array.from(new Set(
+      nonHealthEndpoints.map((e: any) => {
+        const seg = String(e.path || '').split('/').filter(Boolean);
+        return seg[0] === 'api' && seg[1] ? seg[1] : (seg[0] || '');
+      }).filter(Boolean)
+    ));
+    setImplementedFeaturesDisplay(cruxFeatures.length > 0 ? cruxFeatures.slice(0, 8) : inferredFeatureModules.slice(0, 8));
+
+    const inferredSummaryParts = [
+      framework ? `${framework} ${archetype || 'application'}` : (archetype || 'Repository'),
+      `for ${agent.fullName || name}`,
+      nonHealthEndpoints.length > 0
+        ? `exposing ${nonHealthEndpoints.length} business API endpoint(s)`
+        : (endpoints.length > 0 ? `exposing ${endpoints.length} HTTP endpoint(s)` : ''),
+      models.length > 0 ? `and ${models.length} data model(s) (${models.map(m => m.name).slice(0, 5).join(', ')})` : '',
+      dbs.length > 0 ? `using ${dbs.join(', ')}` : '',
+    ].filter(Boolean);
 
     const desc =
+      agent.crux?.projectPurpose ||
       agent.description ||
-      (agent.fullName
-        ? `AI Agent Reliability & Evaluation Engine: automated testing, failure analysis, and sandbox execution for ${agent.fullName}.`
-        : 'AI agent reliability and evaluation system.');
+      manifest.description ||
+      (hasAgentInterface
+        ? `AI Agent repository (${agent.fullName || name}) in ${resolvedBusinessDomain}.`
+        : `${inferredSummaryParts.join(' ')}.`);
     setAgentDesc(desc);
 
+    const goalEndpointsPreview = (nonHealthEndpoints.length > 0 ? nonHealthEndpoints : endpoints)
+      .slice(0, 5)
+      .map(e => `${e.method} ${e.path}`)
+      .join(', ');
     const goal =
       agent.goal ||
-      `Evaluate, monitor, and improve AI agent reliability through automated testing, failure classification, and performance insights for ${name}.`;
+      (hasAgentInterface
+        ? `Verify tool accuracy, prompt resilience, constraint enforcement, and task reliability for ${name}.`
+        : `Verify real business endpoints (${goalEndpointsPreview || 'API routes'}), database state persistence, validation, error handling, and access control for ${name}.`);
     setAgentGoal(goal);
 
-    const prompt =
-      agent.systemPrompt ||
-      `You are an autonomous AI Agent (${name}) running on ${rawDomain}. Fulfill user intents accurately, execute authorized tool calls safely, adhere to strict security constraints, and handle errors gracefully.`;
+    const rawDomain = resolvedBusinessDomain;
+
+    const prompt = hasAgentInterface
+      ? agent.crux?.systemInstructions ||
+        agent.systemPrompt ||
+        manifest.systemPrompt ||
+        `You are an AI Agent (${name}) running on ${rawDomain}. Fulfill user intents accurately, execute authorized tool calls safely, adhere to security constraints, and handle errors gracefully.`
+      : (agent.systemPrompt || '');
     setSystemPrompt(prompt);
 
-    if (agent.safetyConstraints) {
-      setSafetyConstraints(agent.safetyConstraints);
-      setShowAdvanced(true);
-    }
-    if (agent.businessRules) {
-      setBusinessRules(agent.businessRules);
-      setShowAdvanced(true);
-    }
-    if (agent.knownLimitations) {
-      setKnownLimitations(agent.knownLimitations);
+    setSafetyConstraints(agent.safetyConstraints || '');
+    setBusinessRules(agent.businessRules || '');
+    setKnownLimitations(agent.knownLimitations || '');
+    if (agent.safetyConstraints || agent.businessRules || agent.knownLimitations) {
       setShowAdvanced(true);
     }
 
-    const rawTools = agent.tools || agent.manifest?.detectedTools || agent.manifest?.tools || [];
+    if (endpoints.length > 0 || models.length > 0) {
+      const apiLines = [
+        ...endpoints.slice(0, 12).map((e: any) => `${e.method || 'GET'} ${e.path}`),
+        ...(models.length > 0 ? [`Models: ${models.map((m: any) => `${m.name}(${(m.fields || []).slice(0, 6).join(', ')})`).join('; ')}`] : []),
+      ];
+      setApis(apiLines.join('\n'));
+    } else {
+      setApis('');
+    }
+
+    const rawTools = agent.tools || manifest.detectedTools || manifest.tools || [];
     if (Array.isArray(rawTools) && rawTools.length > 0) {
       setTools(
         rawTools.map((t: any, idx: number) => ({
@@ -142,6 +217,8 @@ export const ScenarioGeneratorForm: React.FC<Props> = ({
           requiresConfirmation: typeof t === 'string' ? false : !!t.requiresConfirmation,
         }))
       );
+    } else {
+      setTools([]);
     }
   };
 
@@ -381,15 +458,33 @@ export const ScenarioGeneratorForm: React.FC<Props> = ({
                 />
               </div>
               <div>
-                <label className="block text-[#94A3B8] font-medium mb-1">Domain *</label>
+                <label className="block text-[#94A3B8] font-medium mb-1">Business Domain *</label>
                 <input
                   type="text"
                   value={domain}
                   onChange={(e) => setDomain(e.target.value)}
-                  placeholder="e.g. JavaScript / AI Agent"
+                  placeholder="e.g. Healthcare / Hospital Management"
                   className="w-full bg-[#070A12] border border-[#202B40] rounded-lg px-3 py-2 text-[#F5F7FF] placeholder-[#64748B] focus:outline-none focus:border-[#00D4FF]/50"
                 />
               </div>
+              {(techStackDisplay || architectureTypeDisplay || implementedFeaturesDisplay.length > 0) && (
+                <div className="md:col-span-2 grid grid-cols-1 sm:grid-cols-3 gap-2.5 p-2.5 rounded-lg bg-[#070A12]/70 border border-[#202B40]">
+                  <div>
+                    <div className="text-[10px] uppercase tracking-wider text-[#64748B] font-semibold">Technology Stack</div>
+                    <div className="text-[11px] text-[#E2E8F0] font-mono mt-0.5 truncate" title={techStackDisplay}>{techStackDisplay || '—'}</div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] uppercase tracking-wider text-[#64748B] font-semibold">Architecture Type</div>
+                    <div className="text-[11px] text-[#00D4FF] font-mono mt-0.5">{architectureTypeDisplay || '—'}</div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] uppercase tracking-wider text-[#64748B] font-semibold">Implemented Features</div>
+                    <div className="text-[11px] text-[#34D399] mt-0.5 truncate" title={implementedFeaturesDisplay.join(', ')}>
+                      {implementedFeaturesDisplay.length > 0 ? implementedFeaturesDisplay.join(', ') : 'Auto-detected from source'}
+                    </div>
+                  </div>
+                </div>
+              )}
               <div className="md:col-span-2">
                 <label className="block text-[#94A3B8] font-medium mb-1">Agent Description *</label>
                 <input

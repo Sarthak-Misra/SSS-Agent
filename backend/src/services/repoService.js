@@ -78,6 +78,7 @@ export class RepoService {
     const repoName = validation.repo;
     const owner = validation.owner;
     const branch = options.branch ? options.branch.trim() : null;
+    const token = options.token ? String(options.token).trim() : null;
 
     if (branch && !/^[a-zA-Z0-9._\-/]+$/.test(branch)) {
       throw new Error(`Invalid branch name format: "${branch}"`);
@@ -90,10 +91,13 @@ export class RepoService {
     fs.mkdirSync(targetDir, { recursive: true });
 
     try {
-      console.log(`[repoService] Cloning public GitHub repository ${owner}/${repoName}${branch ? ` (branch: ${branch})` : ''} into isolated workspace ${workspaceId}...`);
+      console.log(`[repoService] Cloning GitHub repository ${owner}/${repoName}${branch ? ` (branch: ${branch})` : ''} into isolated workspace ${workspaceId}...`);
 
       const branchArg = branch ? `--branch "${branch}"` : '';
-      const cloneCmd = `git clone --depth 1 ${branchArg} "${cleanUrl}" "${targetDir}"`;
+      const cloneSource = token
+        ? `https://x-access-token:${encodeURIComponent(token)}@github.com/${owner}/${repoName}.git`
+        : cleanUrl;
+      const cloneCmd = `git clone --depth 1 ${branchArg} "${cloneSource}" "${targetDir}"`;
 
       await execAsync(cloneCmd, {
         timeout: 45000,
@@ -242,6 +246,96 @@ export class RepoService {
     }
 
     return { success: true };
+  }
+
+  /**
+   * Reads current HEAD commit hash & subject from a workspace directory.
+   */
+  static async getWorkspaceCommit(workspaceDir) {
+    if (!workspaceDir || !fs.existsSync(path.join(workspaceDir, '.git'))) {
+      return { commitHash: '', commitMessage: '' };
+    }
+    try {
+      const [{ stdout: shaOut }, { stdout: msgOut }] = await Promise.all([
+        execAsync('git rev-parse HEAD', { cwd: workspaceDir, timeout: 5000 }),
+        execAsync('git log -1 --pretty=%s', { cwd: workspaceDir, timeout: 5000 }).catch(() => ({ stdout: '' })),
+      ]);
+      return {
+        commitHash: shaOut.trim(),
+        commitMessage: msgOut.trim(),
+      };
+    } catch {
+      return { commitHash: '', commitMessage: '' };
+    }
+  }
+
+  /**
+   * Synchronizes a connected repository workspace with the latest code from the selected branch,
+   * re-analyzes the codebase, and updates/rebuilds dependencies inside the sandbox workspace.
+   */
+  static async syncRepoWorkspace({ workspaceDir, repoUrl, branch = 'main', token = null } = {}) {
+    const cleanBranch = (branch && /^[a-zA-Z0-9._\-/]+$/.test(branch.trim())) ? branch.trim() : 'main';
+    let targetDir = workspaceDir;
+    let syncedViaReset = false;
+
+    if (targetDir && fs.existsSync(path.join(targetDir, '.git'))) {
+      try {
+        if (token && repoUrl && repoUrl.includes('github.com')) {
+          const parsed = RepoService.validateGitHubUrl(repoUrl);
+          if (parsed.valid) {
+            const authUrl = `https://x-access-token:${encodeURIComponent(token.trim())}@github.com/${parsed.owner}/${parsed.repo}.git`;
+            await execAsync(`git remote set-url origin "${authUrl}"`, { cwd: targetDir, timeout: 5000 }).catch(() => {});
+          }
+        }
+        await execAsync(`git fetch origin "${cleanBranch}" --depth=1`, {
+          cwd: targetDir,
+          timeout: 30000,
+          env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+        });
+        await execAsync(`git reset --hard "origin/${cleanBranch}"`, {
+          cwd: targetDir,
+          timeout: 15000,
+        });
+        syncedViaReset = true;
+      } catch (fetchErr) {
+        console.warn(`[repoService.syncRepoWorkspace] Fetch/reset fallback triggered for ${targetDir}: ${fetchErr.message}`);
+      }
+    }
+
+    if (!syncedViaReset && (!targetDir || !fs.existsSync(targetDir))) {
+      if (repoUrl && /github\.com/i.test(repoUrl)) {
+        const cloned = await RepoService.cloneRepo(repoUrl, { branch: cleanBranch, token });
+        targetDir = cloned.targetDir;
+      } else if (repoUrl && (repoUrl.startsWith('file://') || fs.existsSync(repoUrl))) {
+        const wsId = `agent_sync_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        const dest = path.join(os.tmpdir(), 's3-agent-workspaces', wsId);
+        fs.mkdirSync(dest, { recursive: true });
+        await execAsync(`git clone --depth 1 --branch "${cleanBranch}" "${repoUrl}" "${dest}"`, {
+          timeout: 30000,
+          env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+        });
+        targetDir = dest;
+      } else {
+        throw new Error('Cannot synchronize repository: missing valid workspace directory or repository URL.');
+      }
+    }
+
+    const { commitHash, commitMessage } = await RepoService.getWorkspaceCommit(targetDir);
+    const { AgentAnalyzer } = await import('./agentAnalyzer.js');
+    const freshManifest = await AgentAnalyzer.analyze(targetDir, { repoUrl: repoUrl || '', branch: cleanBranch });
+    await RepoService.prepareWorkspace(targetDir, freshManifest, {
+      installDependencies: true,
+      runBuild: Boolean(freshManifest.buildCommand),
+    });
+
+    return {
+      workspaceDir: targetDir,
+      branch: cleanBranch,
+      commitHash,
+      commitMessage,
+      manifest: freshManifest,
+      syncedAt: new Date().toISOString(),
+    };
   }
 }
 

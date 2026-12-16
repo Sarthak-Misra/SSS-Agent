@@ -15,6 +15,9 @@ router.patch('/:scenarioId/status', ScenarioController.updateScenarioStatus);
 // Edit scenario details
 router.put('/:scenarioId', ScenarioController.updateScenario);
 
+// Delete all active scenarios (optionally scoped by agentId / repoTag)
+router.delete('/', ScenarioController.deleteAllScenarios);
+
 // Delete scenario
 router.delete('/:scenarioId', ScenarioController.deleteScenario);
 

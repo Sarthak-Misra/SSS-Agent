@@ -2,8 +2,9 @@ import jwt from 'jsonwebtoken';
 import { GitHubService } from '../services/githubService.js';
 import { User, Agent } from '../models/schema.js';
 import { isDatabaseConnected } from '../config/db.js';
-import { onboardedAgentsRegistry } from './agentController.js';
-import { ConfigurationRequirementDetector } from '../services/sandbox/index.js';
+import { onboardedAgentsRegistry, invalidateAgentCache } from './agentController.js';
+import { ConfigurationRequirementDetector, SecureSecretVault } from '../services/sandbox/index.js';
+import { AgentAnalyzer } from '../services/agentAnalyzer.js';
 import { RepoService } from '../services/repoService.js';
 
 const JWT_SECRET = process.env.JWT_SECRET || 'fallback_development_jwt_secret_123!';
@@ -412,19 +413,63 @@ export const GitHubController = {
         } catch { /* proceed without commit hash */ }
       }
 
+      // Preserve any previously saved environment variables if re-importing this repo
+      let existingEnv = {};
+      const stableGithubRepoId = repoMeta.id ? String(repoMeta.id) : '';
+      const normRepoUrl = String(repoUrl || '').trim().toLowerCase().replace(/\/+$/, '').replace(/\.git$/i, '').replace(/\/+$/, '');
+      let existingDoc = null;
+      if (isDatabaseConnected() && userId) {
+        try {
+          const candidates = await Agent.find({
+            userId,
+            isArchived: { $ne: true },
+            $or: [
+              ...(stableGithubRepoId ? [{ githubRepoId: stableGithubRepoId }] : []),
+              { fullName: new RegExp(`^${String(fullName).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') },
+              { repoUrl: new RegExp(`^${normRepoUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:\\.git)?/?$`, 'i') },
+            ],
+          }).sort({ updatedAt: -1 }).lean();
+          // Prefer the matching agent with the most configured credentials
+          existingDoc = candidates.sort((a, b) => {
+            const countA = Object.keys({ ...(a.manifest?.environment || {}), ...(a.environment || {}) }).length;
+            const countB = Object.keys({ ...(b.manifest?.environment || {}), ...(b.environment || {}) }).length;
+            return countB - countA;
+          })[0] || null;
+          if (existingDoc) {
+            existingEnv = {
+              ...(existingDoc.manifest?.environment || {}),
+              ...(existingDoc.environment || {}),
+            };
+          }
+        } catch { /* ignore */ }
+      }
+
       // Clone repository into sandbox workspace for requirement analysis & execution (Section 1)
       let cloneResult = { targetDir: null, workspaceId: null };
       try {
-        cloneResult = await RepoService.cloneRepo(repoUrl, { branch: effectiveBranch });
+        cloneResult = await RepoService.cloneRepo(repoUrl, { branch: effectiveBranch, token });
       } catch (cloneErr) {
         console.warn('[GitHubController.importRepo] Local workspace clone note:', cloneErr.message);
       }
 
+      let analyzedManifest = null;
       let configSchema = null;
       let initialStatus = 'READY';
       if (cloneResult.targetDir) {
         try {
-          configSchema = await ConfigurationRequirementDetector.detectRequirements(cloneResult.targetDir);
+          analyzedManifest = await AgentAnalyzer.analyze(cloneResult.targetDir, {
+            repoUrl,
+            branch: effectiveBranch,
+            environment: existingEnv,
+          });
+        } catch (analErr) {
+          console.warn('[GitHubController.importRepo] AgentAnalyzer warning:', analErr.message);
+        }
+
+        try {
+          configSchema = await ConfigurationRequirementDetector.detectRequirements(cloneResult.targetDir, {
+            existingEnv,
+          });
           if (configSchema.requiresUserInput) {
             initialStatus = 'CONFIGURATION_REQUIRED';
           }
@@ -433,44 +478,54 @@ export const GitHubController = {
         }
       }
 
+      const mergedManifest = {
+        ...(analyzedManifest || {}),
+        status: initialStatus,
+        workspaceDir: cloneResult.targetDir,
+        configurationSchema: configSchema,
+        environment: existingEnv,
+        missingVariables: configSchema?.requirements?.filter(r => r.required).map(r => r.key) || [],
+      };
+
       let project = null;
       if (isDatabaseConnected() && userId) {
-        project = await Agent.findOneAndUpdate(
-          {
-            userId,
-            fullName,
-          },
-          {
-            name: projectName || fullName,
-            owner,
-            repoName: repo,
-            fullName,
-            description: repoMeta.description || `Imported GitHub repository: ${fullName}`,
-            domain: repoMeta.language || 'Universal AI Agent',
-            repoUrl,
-            defaultBranch,
-            branch: effectiveBranch,
-            commitHash: effectiveCommit || '',
-            commitMessage: effectiveMessage || '',
-            language: repoMeta.language || 'Universal',
-            isPrivate: repoMeta.private ?? isPrivate,
-            source: 'github',
-            agentType: 'repository',
-            workspaceDir: cloneResult.targetDir,
-            workspaceId: cloneResult.workspaceId,
-            status: initialStatus,
-            analysisStatus: initialStatus,
-            userId,
-            organizationId: req.user?.organizationId || null,
-            manifest: {
-              status: initialStatus,
-              workspaceDir: cloneResult.targetDir,
-              configurationSchema: configSchema,
-              missingVariables: configSchema?.requirements?.filter(r => r.required).map(r => r.key) || [],
-            },
-          },
-          { upsert: true, new: true }
-        );
+        const updatePayload = {
+          name: existingDoc?.name || projectName || fullName,
+          owner,
+          repoName: repo,
+          fullName,
+          ...(stableGithubRepoId ? { githubRepoId: stableGithubRepoId } : {}),
+          description: existingDoc?.crux?.projectPurpose || repoMeta.description || `Imported GitHub repository: ${fullName}`,
+          domain: existingDoc?.crux?.domain || existingDoc?.domain || analyzedManifest?.framework || repoMeta.language || 'Universal AI Agent',
+          repoUrl,
+          defaultBranch,
+          branch: effectiveBranch,
+          commitHash: effectiveCommit || '',
+          commitMessage: effectiveMessage || '',
+          language: analyzedManifest?.language || repoMeta.language || 'Universal',
+          runtime: analyzedManifest?.runtime || undefined,
+          framework: analyzedManifest?.framework || undefined,
+          entryPoint: analyzedManifest?.entryPoint || undefined,
+          buildCommand: analyzedManifest?.buildCommand || undefined,
+          startCommand: analyzedManifest?.startCommand || undefined,
+          isPrivate: repoMeta.private ?? isPrivate,
+          source: 'github',
+          agentType: 'repository',
+          workspaceDir: cloneResult.targetDir,
+          workspaceId: cloneResult.workspaceId,
+          status: initialStatus,
+          analysisStatus: initialStatus,
+          userId,
+          organizationId: req.user?.organizationId || null,
+          environment: existingEnv,
+          manifest: mergedManifest,
+          isArchived: false,
+        };
+        if (existingDoc?._id) {
+          project = await Agent.findByIdAndUpdate(existingDoc._id, { $set: updatePayload }, { new: true });
+        } else {
+          project = await Agent.findOneAndUpdate({ userId, fullName }, updatePayload, { upsert: true, new: true });
+        }
       } else {
         project = {
           _id: `agent_${Date.now()}`,
@@ -482,18 +537,29 @@ export const GitHubController = {
           repoUrl,
           branch: effectiveBranch,
           commitHash: effectiveCommit,
-          language: repoMeta.language || 'Universal',
+          language: analyzedManifest?.language || repoMeta.language || 'Universal',
+          runtime: analyzedManifest?.runtime,
+          framework: analyzedManifest?.framework,
+          entryPoint: analyzedManifest?.entryPoint,
+          startCommand: analyzedManifest?.startCommand,
+          buildCommand: analyzedManifest?.buildCommand,
           isPrivate,
           analysisStatus: initialStatus,
           status: initialStatus,
           workspaceDir: cloneResult.targetDir,
           workspaceId: cloneResult.workspaceId,
           configurationSchema: configSchema,
+          environment: existingEnv,
+          manifest: mergedManifest,
           userId,
         };
       }
 
       const agentId = (project._id || project.id || '').toString();
+      if (Object.keys(existingEnv).length > 0) {
+        SecureSecretVault.storeSecrets(agentId, existingEnv);
+      }
+
       onboardedAgentsRegistry.set(agentId, {
         id: agentId,
         agentId,
@@ -505,24 +571,33 @@ export const GitHubController = {
         branch: effectiveBranch,
         commitHash: effectiveCommit,
         language: project.language || 'Universal',
+        runtime: project.runtime || analyzedManifest?.runtime,
+        framework: project.framework || analyzedManifest?.framework,
+        entryPoint: project.entryPoint || analyzedManifest?.entryPoint,
+        startCommand: project.startCommand || analyzedManifest?.startCommand,
+        buildCommand: project.buildCommand || analyzedManifest?.buildCommand,
         status: initialStatus,
         analysisStatus: initialStatus,
         workspaceDir: cloneResult.targetDir,
         workspaceId: cloneResult.workspaceId,
-        manifest: {
-          status: initialStatus,
-          workspaceDir: cloneResult.targetDir,
-          configurationSchema: configSchema,
-          missingVariables: configSchema?.requirements?.filter(r => r.required).map(r => r.key) || [],
-        },
+        environment: existingEnv,
+        manifest: mergedManifest,
+        envRequirements: mergedManifest.envRequirements || [],
+        missingVariables: mergedManifest.missingVariables || [],
         userId: req.user?.userId,
       });
 
+      invalidateAgentCache(userId);
+
       return res.status(201).json({
         success: true,
+        agentId,
         status: initialStatus,
         requiresUserInput: Boolean(configSchema?.requiresUserInput),
         configurationSchema: configSchema,
+        envRequirements: mergedManifest.envRequirements || [],
+        missingVariables: mergedManifest.missingVariables || [],
+        environment: existingEnv,
         message: initialStatus === 'CONFIGURATION_REQUIRED'
           ? `Repository imported and requires configuration: [${(configSchema?.requirements || []).filter(r => r.required).map(r => r.key).join(', ')}]`
           : `Successfully imported ${fullName}`,

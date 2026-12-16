@@ -92,10 +92,11 @@ export class SecureSecretVault {
           }
         }
 
-        // Validate number if type is number
+        // Validate number if type is number (skip if defaultValue itself is non-numeric, e.g. model name)
         if (req.type === 'number') {
+          const defaultIsNonNumeric = req.defaultValue !== null && req.defaultValue !== undefined && isNaN(Number(req.defaultValue));
           const num = Number(valStr);
-          if (isNaN(num)) {
+          if (!defaultIsNonNumeric && isNaN(num)) {
             errors[req.key] = 'Must be a valid number.';
             continue;
           }
@@ -104,6 +105,21 @@ export class SecureSecretVault {
         sanitized[req.key] = valStr;
       } else if (req.defaultValue !== null && req.defaultValue !== undefined) {
         sanitized[req.key] = req.defaultValue;
+      }
+    }
+
+    // Preserve any additional custom environment variables supplied by the user
+    const knownKeys = new Set(requirements.map(r => r.key));
+    for (const [rawKey, rawVal] of Object.entries(submittedConfig || {})) {
+      const cleanKey = String(rawKey || '').trim();
+      if (!cleanKey || knownKeys.has(cleanKey)) continue;
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(cleanKey)) {
+        errors[cleanKey] = 'Environment variable name must start with a letter or underscore and contain only letters, numbers, and underscores.';
+        continue;
+      }
+      const valStr = rawVal !== undefined && rawVal !== null ? String(rawVal).trim() : '';
+      if (valStr !== '') {
+        sanitized[cleanKey] = valStr;
       }
     }
 

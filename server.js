@@ -7,6 +7,9 @@ import { GoogleGenAI } from '@google/genai';
 import testRunRoutes from './backend/src/routes/testRunRoutes.js';
 import scenarioRoutes from './backend/src/routes/scenarioRoutes.js';
 import agentRoutes from './backend/src/routes/agentRoutes.js';
+import failedTestRoutes from './backend/src/routes/failedTestRoutes.js';
+import customTestRoutes from './backend/src/routes/customTestRoutes.js';
+import externalServicesRoutes from './backend/src/routes/externalServicesRoutes.js';
 import analyticsRoutes from './backend/src/routes/analyticsRoutes.js';
 import { defaultMockManager } from './backend/src/services/mockManager.js';
 import { TestRunController } from './backend/src/controllers/testRunController.js';
@@ -58,7 +61,7 @@ app.use(cors({
   origin: true,
   credentials: true,
 }));
-app.use(express.json());
+app.use(express.json({ limit: '10mb' }));
 
 // ─── Test Execution, Scenarios, Agents & Generic Dynamic Mock Routes ───────────
 import { authMiddleware } from './backend/src/middleware/authMiddleware.js';
@@ -78,6 +81,9 @@ app.use('/api/scenarios', scenarioRoutes);
 app.post('/api/generate-scenarios', ScenarioController.generateScenarios);
 app.use('/api/test-runs', testRunRoutes);
 app.use('/api/agents', agentRoutes);
+app.use('/api/failed-tests', failedTestRoutes);
+app.use('/api/custom-tests', customTestRoutes);
+app.use('/api/external-services', externalServicesRoutes);
 app.get('/api/agent-spec/:agentId', AgentController.getAgentSpec);
 app.get('/api/agents/:agentId/reliability', EvaluationController.getAgentReliability);
 app.get('/api/agents/:agentId/evaluation-history', EvaluationController.getAgentEvaluationHistory);

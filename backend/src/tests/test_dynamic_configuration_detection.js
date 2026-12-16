@@ -251,6 +251,60 @@ NODE_ENV=production
     fs.rmSync(tmp14, { recursive: true, force: true });
   }
 
+  // 15. Test bracket notation, destructuring, required guard, and Vite env detection
+  console.log('\n▶ [15] Testing Bracket, Destructuring, Required Guard, & Vite Env Detection...');
+  const tmp15 = fs.mkdtempSync(path.join(os.tmpdir(), 'cfg_test_15_'));
+  try {
+    fs.writeFileSync(path.join(tmp15, 'app.js'), `
+const { CUSTOM_API_TOKEN, LOG_FORMAT = 'json' } = process.env;
+const endpoint = process.env['PRIMARY_ENDPOINT'];
+if (!process.env.PRIMARY_ENDPOINT) throw new Error('Missing PRIMARY_ENDPOINT');
+const viteKey = import.meta.env.VITE_CLIENT_SECRET;
+`);
+    const schema15 = await ConfigurationRequirementDetector.detectRequirements(tmp15);
+    check('Detected destructured secret CUSTOM_API_TOKEN', schema15.requirements.some(r => r.key === 'CUSTOM_API_TOKEN' && r.required));
+    check('Detected destructured optional LOG_FORMAT with default', schema15.autoDetected.some(r => r.key === 'LOG_FORMAT' && r.defaultValue === 'json'));
+    check('Detected required guard PRIMARY_ENDPOINT', schema15.requirements.some(r => r.key === 'PRIMARY_ENDPOINT' && r.required));
+    check('Detected Vite secret VITE_CLIENT_SECRET', schema15.requirements.some(r => r.key === 'VITE_CLIENT_SECRET' && r.required));
+  } finally {
+    fs.rmSync(tmp15, { recursive: true, force: true });
+  }
+
+  // 16. Test SecureSecretVault preserving custom user-added environment variables
+  console.log('\n▶ [16] Testing Custom User-Added Env Variable Preservation...');
+  const customSchema = {
+    requirements: [
+      { key: 'OPENAI_API_KEY', label: 'OpenAI API Key', type: 'secret', required: true },
+    ],
+  };
+  const withCustomRes = SecureSecretVault.validate({
+    OPENAI_API_KEY: 'sk-proj-custom-test-123456',
+    MY_CUSTOM_FLAG: 'enabled',
+    TENANT_REGION: 'ap-south-1',
+  }, customSchema);
+  check('Validates required + custom env variables', withCustomRes.isValid === true);
+  check('Preserves MY_CUSTOM_FLAG in sanitized output', withCustomRes.sanitized.MY_CUSTOM_FLAG === 'enabled');
+  check('Preserves TENANT_REGION in sanitized output', withCustomRes.sanitized.TENANT_REGION === 'ap-south-1');
+
+  const badCustomKeyRes = SecureSecretVault.validate({
+    OPENAI_API_KEY: 'sk-proj-custom-test-123456',
+    '123_INVALID': 'bad',
+  }, customSchema);
+  check('Rejects invalid custom env key starting with number', badCustomKeyRes.isValid === false && !!badCustomKeyRes.errors['123_INVALID']);
+
+  // 17. Test customEnv preservation in detectRequirements when existingEnv has extra keys
+  console.log('\n▶ [17] Testing Saved Custom Env Hydration in Schema...');
+  const tmp17 = fs.mkdtempSync(path.join(os.tmpdir(), 'cfg_test_17_'));
+  try {
+    fs.writeFileSync(path.join(tmp17, 'agent.py'), `import os\nk = os.environ['APP_KEY']\n`);
+    const schema17 = await ConfigurationRequirementDetector.detectRequirements(tmp17, {
+      existingEnv: { APP_KEY: 'secret_val', USER_EXTRA_VAR: 'extra_val' },
+    });
+    check('Preserves USER_EXTRA_VAR in schema.customEnv', schema17.customEnv?.USER_EXTRA_VAR === 'extra_val');
+  } finally {
+    fs.rmSync(tmp17, { recursive: true, force: true });
+  }
+
   console.log('\n═══════════════════════════════════════════════════════════════');
   console.log(`  COMPLETED: ${passed} PASSED, ${failed} FAILED`);
   console.log('═══════════════════════════════════════════════════════════════');

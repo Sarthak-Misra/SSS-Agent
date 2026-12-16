@@ -142,7 +142,7 @@ export class AuthController {
         return res.status(400).json({ error: 'Google credential token is required' });
       }
 
-      let email, name;
+      let email, name, googleSub, emailVerified = false;
       
       try {
         // Try to verify as ID token first
@@ -153,6 +153,8 @@ export class AuthController {
         const payload = ticket.getPayload();
         email = payload.email;
         name = payload.name;
+        googleSub = payload.sub ? String(payload.sub) : null;
+        emailVerified = payload.email_verified === true;
       } catch (err) {
         // Fallback: it might be an access token from useGoogleLogin implicit flow
         const response = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
@@ -162,14 +164,28 @@ export class AuthController {
         const payload = await response.json();
         email = payload.email;
         name = payload.name;
+        googleSub = payload.sub ? String(payload.sub) : null;
+        emailVerified = payload.email_verified === true;
       }
       
       if (!email) {
         return res.status(401).json({ error: 'Invalid Google token' });
       }
       
-      // Find or create user
-      let user = await User.findOne({ email: email.toLowerCase().trim() });
+      const normEmail = email.toLowerCase().trim();
+      // 1. Primary lookup by immutable Google subject ID (`sub`)
+      let user = googleSub
+        ? await User.findOne({ googleSubjectId: googleSub, isArchived: { $ne: true } })
+        : null;
+
+      // 2. Secondary lookup only if email is cryptographically verified by Google
+      if (!user && emailVerified) {
+        user = await User.findOne({ email: normEmail, isArchived: { $ne: true } });
+        if (user && googleSub && !user.googleSubjectId) {
+          user.googleSubjectId = googleSub;
+          await user.save();
+        }
+      }
       
       if (!user) {
         // Create an organization if needed, or get default
@@ -182,11 +198,13 @@ export class AuthController {
         const passwordHash = await bcrypt.hash(randomPassword, salt);
         
         user = await User.create({
-          name: name || email.split('@')[0],
-          email: email.toLowerCase().trim(),
+          name: name || normEmail.split('@')[0],
+          email: normEmail,
+          googleSubjectId: googleSub || null,
           passwordHash,
           role: 'member',
-          organizationId: org._id
+          organizationId: org._id,
+          isArchived: false,
         });
       }
 
@@ -226,16 +244,23 @@ export class AuthController {
       }
 
       const ghUser = validation.user;
+      const ghUserId = ghUser.id !== undefined && ghUser.id !== null ? String(ghUser.id) : null;
       const email = (ghUser.email || `${ghUser.username}@users.noreply.github.com`).toLowerCase().trim();
+      const isNoreplyEmail = email.endsWith('@users.noreply.github.com');
       const name = ghUser.name || ghUser.username;
 
-      // Find user by email or by githubUsername
-      let user = await User.findOne({
-        $or: [
-          { email },
-          { githubUsername: ghUser.username },
-        ],
-      });
+      // 1. Primary lookup by immutable GitHub numeric user ID (never merge solely by mutable username)
+      let user = ghUserId
+        ? await User.findOne({ githubUserId: ghUserId, isArchived: { $ne: true } })
+        : null;
+
+      // 2. Secondary lookup only by verified real email (not noreply)
+      if (!user && !isNoreplyEmail) {
+        user = await User.findOne({ email, isArchived: { $ne: true } });
+        if (user && ghUserId && !user.githubUserId) {
+          user.githubUserId = ghUserId;
+        }
+      }
 
       if (!user) {
         const org = (await Organization.findOne({ slug: 'sss-default' })) ||
@@ -252,20 +277,23 @@ export class AuthController {
           role: 'member',
           organizationId: org._id,
           githubToken: token,
+          githubUserId: ghUserId,
           githubUsername: ghUser.username,
           githubAvatar: ghUser.avatarUrl,
           githubConnectedAt: new Date(),
+          isArchived: false,
         });
       } else {
         user.githubToken = token;
+        if (ghUserId && !user.githubUserId) user.githubUserId = ghUserId;
         user.githubUsername = ghUser.username;
         user.githubAvatar = ghUser.avatarUrl;
         user.githubConnectedAt = new Date();
         await user.save();
       }
 
-      // Generate app session JWT
-      const appToken = jwt.sign({ userId: user._id, role: user.role }, JWT_SECRET, { expiresIn: '7d' });
+      // Generate app session JWT (aligned to 30d matching email/Google auth)
+      const appToken = jwt.sign({ userId: user._id, role: user.role }, JWT_SECRET, { expiresIn: '30d' });
 
       return res.json({
         token: appToken,

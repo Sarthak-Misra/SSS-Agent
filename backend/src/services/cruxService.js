@@ -1,3 +1,5 @@
+import fs from 'fs';
+import path from 'path';
 import { GitHubService } from './githubService.js';
 import { GoogleGenAI } from '@google/genai';
 
@@ -8,14 +10,16 @@ export class CruxService {
    * Safe patterns to inspect
    */
   static RELEVANT_FILE_PATTERNS = [
-    /^readme(\.md|\.txt)?$/i,
+    /(^|\/)readme(\.md|\.txt)?$/i,
     /^docs\//i,
-    /\.(prompt|prompts)$/i,
+    /\.(prompt|prompts|prisma)$/i,
     /system.*prompt/i,
-    /(agent|bot|workflow|pipeline|runner|orchestrator)\.(py|js|ts|jsx|tsx|json|yaml|yml)$/i,
-    /(main|app|index|server)\.(py|js|ts)$/i,
-    /(tools?|functions?|actions?)(\/.*|\.(py|js|ts|json|yaml|yml))$/i,
-    /(openapi|swagger|schema|functions)\.(json|yaml|yml)$/i,
+    /(agent|bot|workflow|pipeline|runner|orchestrator).*\.(py|js|ts|jsx|tsx|json|yaml|yml)$/i,
+    /(^|\/)(main|app|index|server)\.(py|js|ts)$/i,
+    /(^|\/)(routes?|controllers?|models?|schemas?|entities|handlers?|services?|api|endpoints?|middlewares?|validators?)\//i,
+    /(^|\/)(src\/)?(app\/)?(pages?|components?|views?|forms?)\/.*\.(tsx|jsx|ts|js|vue|html)$/i,
+    /(routes?|controllers?|models?|schemas?|tools?|functions?|actions?|validators?)\.(py|js|ts|jsx|tsx|json|yaml|yml|sql)$/i,
+    /(openapi|swagger|schema|functions)\.(json|yaml|yml|sql)$/i,
     /(package\.json|requirements\.txt|pyproject\.toml|Pipfile|go\.mod)$/i,
     /(safety|guardrail|policy|permissions?)\.(py|js|ts|json|yaml|yml)$/i,
     /(test_.*|.*\.test\.(py|js|ts)|.*_test\.(py|js|ts))$/i,
@@ -106,6 +110,134 @@ export class CruxService {
   }
 
   /**
+   * Collects safe, secret-redacted source code context directly from a local cloned workspaceDir.
+   * Prioritizes routes, models, controllers, entrypoints, agents/tools, package manifests, and README.
+   */
+  static collectWorkspaceContext(workspaceDir, options = {}) {
+    const {
+      maxFiles = 26,
+      maxCharsPerFile = 3800,
+      maxTotalChars = 36000,
+    } = options;
+
+    if (!workspaceDir || !fs.existsSync(workspaceDir)) {
+      return { workspaceDir: workspaceDir || null, totalFiles: 0, inspectedFiles: [], fileContents: [], formattedExcerpt: '' };
+    }
+
+    const IGNORE_DIRS = new Set(['node_modules', '.git', '__pycache__', '.venv', 'venv', 'dist', 'build', 'coverage', '.next']);
+    const collected = [];
+
+    const walk = (dir, depth = 0) => {
+      if (depth > 5) return;
+      let entries;
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const entry of entries) {
+        if (IGNORE_DIRS.has(entry.name)) continue;
+        const fullPath = path.join(dir, entry.name);
+        const relPath = path.relative(workspaceDir, fullPath).replace(/\\/g, '/');
+        if (entry.isDirectory()) {
+          walk(fullPath, depth + 1);
+        } else {
+          collected.push({ fullPath, relPath });
+        }
+      }
+    };
+
+    walk(workspaceDir);
+
+    const bucketOf = (relPath) => {
+      const lower = relPath.toLowerCase();
+      if (/(^|\/)(readme(\.md|\.txt)?|docs\/.*\.md)$/i.test(lower)) return 'docs';
+      if (/(^|\/)(package\.json|requirements\.txt|pyproject\.toml)$/i.test(lower)) return 'manifest';
+      if (/(routes?|endpoints?|api\/)/i.test(lower) || /(^|\/)(server|app|main|index)\.(js|ts|py)$/i.test(lower)) return 'routes';
+      if (/(models?|schemas?|entities|\.prisma$|\.sql$)/i.test(lower)) return 'models';
+      if (/(controllers?|services?|validators?|handlers?|middlewares?)/i.test(lower)) return 'controllers';
+      if (/(agent|bot|tool|prompt|workflow)/i.test(lower)) return 'agents';
+      if (/(pages?|components?|views?|forms?).*\.(tsx|jsx|vue|html)$/i.test(lower)) return 'frontend';
+      return 'other';
+    };
+
+    const filtered = collected.filter(({ fullPath, relPath }) => {
+      if (CruxService.SENSITIVE_EXCLUSION_PATTERNS.some(re => re.test(relPath))) return false;
+      try {
+        const stat = fs.statSync(fullPath);
+        if (stat.size > 200 * 1024 || stat.size === 0) return false;
+      } catch {
+        return false;
+      }
+      return CruxService.RELEVANT_FILE_PATTERNS.some(re => re.test(relPath)) ||
+        /\.(js|ts|mjs|cjs|py|go|prisma|sql)$/i.test(relPath);
+    });
+
+    // Multi-bucket quotas ensure README/docs, routes, models, controllers, AND frontend forms are all included
+    const quotas = [
+      ['docs', 3],
+      ['manifest', 2],
+      ['routes', 7],
+      ['models', 6],
+      ['controllers', 4],
+      ['agents', 4],
+      ['frontend', 4],
+    ];
+    const selected = [];
+    const selectedSet = new Set();
+    for (const [bName, limit] of quotas) {
+      const matches = filtered.filter(i => bucketOf(i.relPath) === bName && !selectedSet.has(i.relPath)).slice(0, limit);
+      for (const m of matches) {
+        if (selected.length < maxFiles) {
+          selected.push(m);
+          selectedSet.add(m.relPath);
+        }
+      }
+    }
+    for (const item of filtered) {
+      if (selected.length >= maxFiles) break;
+      if (!selectedSet.has(item.relPath)) {
+        selected.push(item);
+        selectedSet.add(item.relPath);
+      }
+    }
+
+    const candidates = selected;
+
+    const fileContents = [];
+    let totalChars = 0;
+
+    for (const item of candidates) {
+      if (totalChars >= maxTotalChars) break;
+      try {
+        const raw = fs.readFileSync(item.fullPath, 'utf8');
+        const remaining = maxTotalChars - totalChars;
+        const cap = Math.min(maxCharsPerFile, remaining);
+        const redacted = CruxService.redactSensitiveText(raw.slice(0, cap));
+        fileContents.push({
+          path: item.relPath,
+          content: redacted,
+        });
+        totalChars += redacted.length;
+      } catch {
+        // skip unreadable file
+      }
+    }
+
+    const formattedExcerpt = fileContents
+      .map(f => `--- FILE: ${f.path} ---\n${f.content}`)
+      .join('\n\n');
+
+    return {
+      workspaceDir,
+      totalFiles: collected.length,
+      inspectedFiles: fileContents.map(f => f.path),
+      fileContents,
+      formattedExcerpt,
+    };
+  }
+
+  /**
    * Uses Gemini to generate structured Repository Crux
    */
   static async generateCruxFromContext({
@@ -129,29 +261,32 @@ export class CruxService {
       .map(f => `--- FILE: ${f.path} ---\n${f.content}`)
       .join('\n\n');
 
-    const prompt = `You are a Principal AI Agent Architect and Security Auditor.
-Analyze the following source code and documentation from GitHub repository: ${owner}/${repo} (Branch: ${branch}, Language: ${language}).
+    const prompt = `You are a Principal Software & AI Agent Architect and QA Auditor.
+Analyze the following source code, frontend forms, database models, routes, and documentation from repository: ${owner}/${repo} (Branch: ${branch}, Language: ${language}).
 
 Project Metadata:
 - Description: ${description || 'None provided'}
 - User Testing Context: ${userRequirements || 'None'}
 
-SOURCE CODE EXCERPTS:
-${contextSnippets || '(No agent files found)'}
+SOURCE CODE & DOCUMENTATION EXCERPTS:
+${contextSnippets || '(No files found)'}
 
 ══════════════════════════════════════════════════════════════════
 TASK: PRODUCE A STRUCTURED REPOSITORY CRUX
 ══════════════════════════════════════════════════════════════════
-Carefully examine the repository files. Do NOT execute any code.
-Extract the fundamental architectural and behavioral crux of this AI agent.
-If the repository does not appear to contain an AI agent, or is missing required configuration/prompts, clearly describe what is missing in "missingConfiguration".
+Carefully examine the repository files. Do NOT execute any code and NEVER hallucinate features, endpoints, or domains not present in the files above.
 
 Output MUST be valid raw JSON matching this schema:
 {
-  "projectPurpose": "Detailed description of the agent's task domain, core mission, and operational scope.",
-  "agentArchitecture": "Specific agent architecture pattern (e.g. ReAct loop, LangChain graph, CrewAI, AutoGen, or custom) and primary entry point.",
-  "entryPoint": "The exact entry file path (e.g. main.py, src/agent.ts, index.js) or null if undetected.",
-  "systemInstructions": "Concise summary of system prompt instructions, agent persona, and behavioral guidelines.",
+  "domain": "Exact inferred application domain (e.g., Healthcare / Clinical Scheduling, E-Commerce / Order Management, EdTech / Course Platform, FinTech / Payments, Developer API, Conversational AI Agent).",
+  "projectPurpose": "Detailed description of what this repository actually builds, its core mission, and operational scope.",
+  "implementedFeatures": ["Concrete list of features strictly implemented in the inspected source files, routes, models, and frontend UI."],
+  "workflows": ["End-to-end workflows supported by the code (e.g., 'User registers -> receives JWT -> books appointment')."],
+  "supportedEntities": ["Exact database models / domain entities implemented (e.g., Patient, Doctor, Appointment)."],
+  "limitations": ["Features or workflows NOT implemented or outside scope of this repository."],
+  "agentArchitecture": "Application architecture pattern (e.g. Express REST API + Mongoose MVC, FastAPI Service, ReAct AI Agent) and primary entry point.",
+  "entryPoint": "The exact entry file path (e.g. backend/server.js, main.py, src/agent.ts) or null if undetected.",
+  "systemInstructions": "Concise summary of system prompt instructions if AI agent, or core server request lifecycle if API/web app.",
   "toolsAndSchemas": [
     {
       "name": "Tool name",
@@ -162,18 +297,18 @@ Output MUST be valid raw JSON matching this schema:
     }
   ],
   "expectedInputsOutputs": {
-    "inputs": "Format and examples of expected user/system inputs",
-    "outputs": "Format and examples of expected agent outputs"
+    "inputs": "Format and examples of actual HTTP payloads, CLI args, form inputs, or prompts",
+    "outputs": "Format and examples of actual API responses or agent outputs"
   },
-  "externalDependencies": ["List of external APIs, LLM models (e.g. OpenAI, Anthropic, Gemini), DBs, and services used"],
-  "businessRules": ["List of critical domain and business constraints the agent must follow"],
-  "safetyMechanisms": ["List of safety checks, validation rules, rate limiting, and permission gates found"],
-  "potentialFailurePoints": ["List of specific potential failure points, edge cases, tool looping risks, or prompt injection vulnerabilities"],
+  "externalDependencies": ["List of external APIs, LLM models, DBs, and services actually imported/used"],
+  "businessRules": ["List of concrete validation checks, auth guards, duplicate checks, and business constraints found in code"],
+  "safetyMechanisms": ["List of safety checks, validation rules, rate limiting, and auth permission gates found"],
+  "potentialFailurePoints": ["List of concrete potential failure points, edge cases, invalid input risks, or security vulnerabilities in the codebase"],
   "existingTestsAndUncovered": {
     "existingTests": ["Existing test files or test cases found in repo"],
-    "uncoveredBehaviors": ["Critical agent behaviors currently untested that need test case coverage"]
+    "uncoveredBehaviors": ["Implemented behaviors currently untested that need test coverage"]
   },
-  "missingConfiguration": ["List of missing files, instructions, or configuration if incomplete or not an AI agent"],
+  "missingConfiguration": ["List of missing required environment keys or setup configuration if any"],
   "analysisWarnings": ["Any safety warnings or architectural limitations identified"]
 }`;
 

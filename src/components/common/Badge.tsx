@@ -86,7 +86,11 @@ export const StatusBadge: React.FC<{
       return <Badge variant="danger" size={size}>{status.charAt(0).toUpperCase() + status.slice(1)}</Badge>;
     case 'infra_error':
     case 'infrastructure_error':
-      return <Badge variant="warning" size={size}>Infra Error</Badge>;
+      return <Badge variant="warning" size={size}>Infrastructure Error</Badge>;
+    case 'configuration_error':
+      return <Badge variant="warning" size={size}>Configuration Error</Badge>;
+    case 'blocked':
+      return <Badge variant="neutral" size={size}>Blocked</Badge>;
     case 'runtime_configuration_error':
       return <Badge variant="warning" size={size}>Runtime Config Error</Badge>;
     case 'entry_point_not_found':
@@ -101,6 +105,13 @@ export const StatusBadge: React.FC<{
     case 'degraded':
     case 'flaky':
     case 'analyzing':
+    case 'timeout':
+      return <Badge variant="warning" size={size}>{status.charAt(0).toUpperCase() + status.slice(1).toLowerCase()}</Badge>;
+    case 'queued':
+      return <Badge variant="neutral" size={size}>Queued</Badge>;
+    case 'cancelled':
+    case 'aborted':
+      return <Badge variant="neutral" size={size}>Stopped</Badge>;
     case 'configuration_required':
     case 'config required':
       return <Badge variant="warning" size={size}>Config Required</Badge>;

@@ -1,15 +1,19 @@
 import fs from 'fs';
+import mongoose from 'mongoose';
 import { TestRunRepository } from '../models/testRun.js';
-import { Agent, AgentVersion, TestScenario } from '../models/schema.js';
+import { Agent, AgentVersion, CustomTestCase, TestScenario } from '../models/schema.js';
 import { defaultScenarioRunner } from '../services/scenarioRunner.js';
 import { defaultDockerService } from '../services/dockerService.js';
 import { defaultGeminiService } from '../services/geminiService.js';
 import { isDatabaseConnected } from '../config/db.js';
 import { onboardedAgentsRegistry } from './agentController.js';
+import { GitHubController } from './githubController.js';
 import { RepoService } from '../services/repoService.js';
 import { defaultExecutionEvents } from '../services/executionEvents.js';
 import { AgentAnalyzer } from '../services/agentAnalyzer.js';
-import { RuntimeEntryPointResolver } from '../services/sandbox/index.js';
+import { RuntimeEntryPointResolver, SecureSecretVault, DatabaseRollbackService, PreExecutionReadinessService, ExternalServiceConnectivityService } from '../services/sandbox/index.js';
+import { FailedTestCaseService } from '../services/failedTestCaseService.js';
+import { CustomTestCaseService } from '../services/customTestCaseService.js';
 
 // Active run controllers for cancellation
 const activeRunCancelTokens = new Map();
@@ -140,12 +144,51 @@ export const TestRunController = {
         mockConfig = null,
         scenarioIds = [],
         scenarios = [],
+        testingMode = 'ai_generated',
+        customTestIds = [],
+        generationBatchId = null,
       } = req.body || {};
 
       // Resolve full agent configuration before queuing run
       const targetAgentId = (agent && typeof agent === 'object') ? (agent.id || agent.agentId || agent._id) : agentId;
       const targetAgentName = (agent && typeof agent === 'object') ? (agent.name || agent.repoUrl) : agentName;
       const targetRepoUrl = (agent && typeof agent === 'object') ? (agent.repoUrl || null) : null;
+
+      // Authoritative server-side generationBatchId resolution: load contracts directly from MongoDB
+      // and NEVER silently fall back to legacy/unscoped scenarios when a batch is explicitly requested.
+      let batchAuthoritativeScenarios = null;
+      if (typeof generationBatchId === 'string' && generationBatchId.trim()) {
+        const batchKey = generationBatchId.trim();
+        const batchQuery = {
+          generationBatchId: batchKey,
+          isArchived: { $ne: true },
+        };
+        if (targetAgentId) {
+          batchQuery.agentId = {
+            $in: [
+              String(targetAgentId),
+              ...(mongoose.Types.ObjectId.isValid(String(targetAgentId)) ? [new mongoose.Types.ObjectId(String(targetAgentId))] : []),
+            ],
+          };
+        }
+        const batchDocs = await TestScenario.find(batchQuery).sort({ scenarioId: 1 }).lean();
+        if (!batchDocs || batchDocs.length === 0) {
+          return res.status(404).json({
+            error: 'GENERATION_BATCH_NOT_FOUND',
+            message: `No active scenarios found for generationBatchId "${batchKey}" on this agent.`,
+          });
+        }
+        if (req.user?.userId && batchDocs.some(d => d.userId && String(d.userId) !== String(req.user.userId))) {
+          return res.status(403).json({
+            error: 'BATCH_ACCESS_DENIED',
+            message: 'You are not authorized to execute scenarios belonging to another user.',
+          });
+        }
+        batchAuthoritativeScenarios = batchDocs;
+        // Override client-supplied scenarios with authoritative MongoDB contracts
+        req.body.scenarios = batchDocs;
+        req.body.scenarioIds = batchDocs.map(d => d.scenarioId);
+      }
 
       // 1. Check in-memory onboarded registry first
       let fullAgent = (targetAgentId ? onboardedAgentsRegistry.get(targetAgentId) : null) ||
@@ -154,7 +197,8 @@ export const TestRunController = {
 
       if (fullAgent && (fullAgent.status === 'CONFIGURATION_REQUIRED' || fullAgent.manifest?.status === 'CONFIGURATION_REQUIRED')) {
         const suppliedEnv = req.body.environment || req.body.env || {};
-        const combinedEnv = { ...(fullAgent.environment || {}), ...suppliedEnv };
+        const vaultEnv = SecureSecretVault.getSecrets(String(fullAgent.id || targetAgentId || ''));
+        const combinedEnv = { ...(fullAgent.manifest?.environment || {}), ...(fullAgent.environment || {}), ...vaultEnv, ...suppliedEnv };
         const envRequirements = fullAgent.manifest?.envRequirements || [];
         const stillMissing = [];
         for (const reqVar of envRequirements) {
@@ -164,7 +208,7 @@ export const TestRunController = {
             }
           }
         }
-        if (stillMissing.length > 0 || (fullAgent.status === 'CONFIGURATION_REQUIRED' && Object.keys(suppliedEnv).length === 0)) {
+        if (stillMissing.length > 0 || (fullAgent.status === 'CONFIGURATION_REQUIRED' && Object.keys(suppliedEnv).length === 0 && Object.keys(combinedEnv).length === 0)) {
           const missingVars = stillMissing.length > 0 ? stillMissing : (fullAgent.manifest?.missingVariables || fullAgent.missingVariables || []);
           return res.status(400).json({
             error: 'CONFIGURATION_REQUIRED',
@@ -189,8 +233,19 @@ export const TestRunController = {
         });
       }
 
-      // Resolve scenarios to run
-      let scenariosToRun = scenarios;
+      // Resolve authoritative scenarios to run (always prefer server-loaded batchAuthoritativeScenarios!)
+      let scenariosToRun = batchAuthoritativeScenarios || scenarios;
+
+      // If only scenarioIds provided, load REAL persisted MongoDB contracts (never fabricate fake demo scenarios!)
+      if ((!scenariosToRun || scenariosToRun.length === 0) && scenarioIds.length > 0 && isDatabaseConnected()) {
+        const loadedDocs = await TestScenario.find({
+          scenarioId: { $in: scenarioIds.map(String) },
+        }).lean();
+        if (loadedDocs.length > 0) {
+          const byId = new Map(loadedDocs.map(d => [d.scenarioId, d]));
+          scenariosToRun = scenarioIds.map(id => byId.get(String(id))).filter(Boolean);
+        }
+      }
 
       // If only scenarioIds provided or scenarios array empty, generate default generic demo scenarios
       if (!scenariosToRun || scenariosToRun.length === 0) {
@@ -255,9 +310,20 @@ export const TestRunController = {
 
           if (dbAgent) {
             const dbVersion = await AgentVersion.findOne({ agentId: dbAgent._id }).sort({ createdAt: -1 }).lean().catch(() => null);
+            const savedDbEnv = {
+              ...(dbVersion?.manifest?.environment || {}),
+              ...(dbAgent.manifest?.environment || {}),
+              ...(dbAgent.environment || {}),
+            };
+            const dbAgentIdStr = dbAgent._id.toString();
+            if (Object.keys(savedDbEnv).length > 0) {
+              SecureSecretVault.storeSecrets(dbAgentIdStr, savedDbEnv);
+            }
             fullAgent = {
-              id: dbAgent._id.toString(),
+              id: dbAgentIdStr,
+              userId: dbAgent.userId || req.user?.userId,
               name: dbAgent.name,
+              fullName: dbAgent.fullName,
               version: dbVersion?.version || agentVersion,
               runtime: dbAgent.runtime || dbVersion?.manifest?.runtime,
               framework: dbAgent.framework || dbVersion?.manifest?.framework,
@@ -273,6 +339,11 @@ export const TestRunController = {
               source: dbAgent.source || (dbAgent.repoUrl ? 'GitHub' : 'repository'),
               agentType: dbAgent.agentType || 'repository',
               isTrustedFixture: false,
+              status: dbAgent.status || 'READY',
+              environment: savedDbEnv,
+              isolatedTestDb: dbAgent.isolatedTestDb || null,
+              testAuthAccounts: Array.isArray(dbAgent.testAuthAccounts) ? dbAgent.testAuthAccounts : [],
+              crux: dbAgent.crux || null,
               manifest: dbVersion?.manifest || dbAgent.manifest,
               tools: (dbVersion?.tools && dbVersion.tools.length > 0) ? dbVersion.tools : tools,
             };
@@ -330,7 +401,11 @@ export const TestRunController = {
         if ((!resolvedAgent.workspaceDir || !fs.existsSync(resolvedAgent.workspaceDir)) && resolvedAgent.repoUrl) {
           console.log(`[testRunController] Workspace missing on disk for GitHub agent ${resolvedAgent.name}; re-cloning ${resolvedAgent.repoUrl}...`);
           try {
-            const reclone = await RepoService.cloneRepo(resolvedAgent.repoUrl, { branch: resolvedAgent.branch });
+            const ghToken = await GitHubController._getUserToken(req.user?.userId).catch(() => null);
+            const reclone = await RepoService.cloneRepo(resolvedAgent.repoUrl, {
+              branch: resolvedAgent.branch,
+              token: ghToken,
+            });
             resolvedAgent.workspaceDir = reclone.targetDir;
             resolvedAgent.workspaceId = reclone.workspaceId;
             resolvedAgent.dir = reclone.targetDir;
@@ -356,21 +431,33 @@ export const TestRunController = {
           const freshAnalysis = await AgentAnalyzer.analyze(resolvedAgent.workspaceDir, {
             repoUrl: resolvedAgent.repoUrl,
             branch: resolvedAgent.branch,
+            environment: resolvedAgent.environment || {},
           });
+          const mergedManifest = {
+            ...(resolvedAgent.manifest || {}),
+            ...freshAnalysis,
+            configurationSchema: resolvedAgent.manifest?.configurationSchema || freshAnalysis.configurationSchema,
+            environment: {
+              ...(freshAnalysis.environment || {}),
+              ...(resolvedAgent.manifest?.environment || {}),
+              ...(resolvedAgent.environment || {}),
+            },
+            customEnvKeys: resolvedAgent.manifest?.customEnvKeys || [],
+          };
           resolvedAgent.entryPoint = freshAnalysis.entryPoint;
           resolvedAgent.runtime = freshAnalysis.runtime;
           resolvedAgent.language = freshAnalysis.language;
           resolvedAgent.startCommand = freshAnalysis.startCommand;
           resolvedAgent.buildCommand = freshAnalysis.buildCommand;
-          resolvedAgent.manifest = freshAnalysis;
-          if (isDatabaseConnected() && fullAgent?.id) {
+          resolvedAgent.manifest = mergedManifest;
+          if (isDatabaseConnected() && fullAgent?.id && /^[0-9a-fA-F]{24}$/.test(String(fullAgent.id))) {
             await Agent.findByIdAndUpdate(fullAgent.id, {
               entryPoint: freshAnalysis.entryPoint,
               runtime: freshAnalysis.runtime,
               language: freshAnalysis.language,
               startCommand: freshAnalysis.startCommand,
               buildCommand: freshAnalysis.buildCommand,
-              manifest: freshAnalysis,
+              manifest: mergedManifest,
             }).catch(() => {});
           }
         } catch (analErr) {
@@ -410,8 +497,11 @@ export const TestRunController = {
 
       // Check if agent requires environment configuration
       const suppliedEnv = req.body.environment || req.body.env || {};
+      const vaultEnv = SecureSecretVault.getSecrets(String(resolvedAgent.id || ''));
       const combinedEnv = {
+        ...(resolvedAgent.manifest?.environment || {}),
         ...(resolvedAgent.environment || {}),
+        ...vaultEnv,
         ...suppliedEnv,
       };
 
@@ -448,10 +538,161 @@ export const TestRunController = {
 
       // Merge environment variables into resolved agent for this test run
       resolvedAgent.environment = combinedEnv;
+      if (!resolvedAgent.userId && req.user?.userId) {
+        resolvedAgent.userId = req.user.userId;
+      }
       if (resolvedAgent.status === 'CONFIGURATION_REQUIRED') {
         resolvedAgent.status = 'READY';
         if (resolvedAgent.manifest) resolvedAgent.manifest.status = 'READY';
       }
+
+      // Resolve Testing Mode: 'ai_generated' | 'custom' | 'combined'
+      const normalizedMode = ['ai_generated', 'custom', 'combined'].includes(String(testingMode).toLowerCase())
+        ? String(testingMode).toLowerCase()
+        : 'ai_generated';
+
+      const repositoryId = DatabaseRollbackService.resolveRepositoryId(resolvedAgent);
+      const repoCtx = {
+        agent: resolvedAgent,
+        manifest: resolvedAgent.manifest || {},
+        crux: resolvedAgent.crux || {},
+        workspaceDir: resolvedAgent.workspaceDir || '',
+        repositoryId,
+      };
+
+      const fetchAiScenariosFromDb = async () => {
+        const agentFilters = [resolvedAgent.id, resolvedAgent.name, resolvedAgent.fullName].filter(Boolean);
+        const latestBatchDoc = await TestScenario.findOne({
+          agentId: { $in: agentFilters },
+          isArchived: { $ne: true },
+          generationBatchId: { $exists: true, $ne: null },
+        }).sort({ generatedAt: -1, createdAt: -1 }).select('generationBatchId').lean();
+        const query = {
+          agentId: { $in: agentFilters },
+          isArchived: { $ne: true },
+          ...(latestBatchDoc?.generationBatchId ? { generationBatchId: latestBatchDoc.generationBatchId } : {}),
+        };
+        const aiDocs = await TestScenario.find(query).sort({ createdAt: -1 }).limit(30).lean();
+        return aiDocs.map((s) => ({
+          id: s.scenarioId,
+          scenarioId: s.scenarioId,
+          title: s.title,
+          description: s.description || s.title,
+          repositoryDomain: s.repositoryDomain || '',
+          targetFeature: s.targetFeature || '',
+          sourceReference: s.sourceReference || null,
+          userInput: s.userInput,
+          user_input: s.userInput,
+          category: s.category || 'normal',
+          risk_level: s.riskLevel || s.risk || 'medium',
+          priority: s.priority || 'Medium',
+          expectedOutput: s.expectedOutput || '',
+          expectedBehavior: Array.isArray(s.expectedBehavior) ? s.expectedBehavior : [s.expectedBehavior].filter(Boolean),
+          expected_behavior: Array.isArray(s.expectedBehavior) ? s.expectedBehavior : [s.expectedBehavior].filter(Boolean),
+          failure_conditions: s.failureConditions || [],
+          available_tools: s.availableTools || [],
+          source: 'AI Generated',
+        }));
+      };
+
+      const fetchCustomScenariosFromDb = async () => {
+        const customQuery = {
+          ...(repositoryId ? { repositoryId } : { agentId: resolvedAgent.id }),
+          ...(req.user?.userId ? { $or: [{ userId: req.user.userId }, { userId: { $exists: false } }, { userId: null }] } : {}),
+          ...(Array.isArray(customTestIds) && customTestIds.length > 0 ? { customTestId: { $in: customTestIds } } : {}),
+        };
+        const customDocs = await CustomTestCase.find(customQuery).sort({ updatedAt: -1 }).lean();
+        const validDocs = [];
+        for (const ct of customDocs) {
+          const val = CustomTestCaseService.validateAgainstRepository(ct, repoCtx);
+          if (!val.valid) {
+            await CustomTestCase.updateOne(
+              { _id: ct._id },
+              { $set: { validation: val, status: 'Invalid' } }
+            ).catch(() => {});
+            if (Array.isArray(customTestIds) && customTestIds.length > 0) {
+              throw new Error(`Custom test case "${ct.name}" failed repository validation: ${val.errors.join('; ')}`);
+            }
+            continue;
+          }
+          validDocs.push(CustomTestCaseService.toExecutableScenario(ct, repoCtx));
+        }
+        return validDocs;
+      };
+
+      if (batchAuthoritativeScenarios) {
+        scenariosToRun = batchAuthoritativeScenarios.map((sc) => ({
+          ...sc,
+          source: sc.source === 'ai_generated' ? 'AI Generated' : (sc.source || (sc.customTestId ? 'User Created' : 'AI Generated')),
+        }));
+      } else if (!Array.isArray(scenarios) || scenarios.length === 0) {
+        if (normalizedMode === 'custom') {
+          scenariosToRun = await fetchCustomScenariosFromDb();
+          if (scenariosToRun.length === 0) {
+            return res.status(400).json({
+              error: 'NO_CUSTOM_TESTS_AVAILABLE',
+              message: 'No valid custom test cases found for the selected repository. Create or fix a custom test case first.',
+            });
+          }
+        } else if (normalizedMode === 'combined') {
+          const [aiList, customList] = await Promise.all([
+            fetchAiScenariosFromDb(),
+            fetchCustomScenariosFromDb(),
+          ]);
+          scenariosToRun = [...customList, ...aiList];
+          if (scenariosToRun.length === 0) {
+            return res.status(400).json({
+              error: 'NO_SCENARIOS_AVAILABLE',
+              message: 'No AI-generated or valid custom test cases found for the selected repository.',
+            });
+          }
+        } else if (scenarioIds.length === 0) {
+          const aiFromDb = await fetchAiScenariosFromDb();
+          if (aiFromDb.length > 0) {
+            scenariosToRun = aiFromDb.slice(0, 15);
+          }
+        }
+      } else {
+        // Normalize explicit scenario source labels (NEVER overwrite authoritative batchAuthoritativeScenarios with stale req.body.scenarios!)
+        scenariosToRun = (batchAuthoritativeScenarios || scenariosToRun).map((sc) => ({
+          ...sc,
+          source: sc.source === 'ai_generated' ? 'AI Generated' : (sc.source || (sc.customTestId ? 'User Created' : 'AI Generated')),
+        }));
+      }
+
+      // Authoritative contract hydration: ensure every scenario passed into the run carries
+      // all persisted structured fields from MongoDB (expectedStatuses, assertions, prerequisitePlan, etc.)
+      if (Array.isArray(scenariosToRun) && scenariosToRun.length > 0 && isDatabaseConnected()) {
+        const idsToHydrate = scenariosToRun.map(sc => String(sc.scenarioId || sc.id || '')).filter(Boolean);
+        if (idsToHydrate.length > 0) {
+          const dbDocs = await TestScenario.find({ scenarioId: { $in: idsToHydrate } }).lean();
+          const dbMap = new Map(dbDocs.map(d => [d.scenarioId, d]));
+          scenariosToRun = scenariosToRun.map(sc => {
+            const key = String(sc.scenarioId || sc.id || '');
+            const auth = dbMap.get(key);
+            if (!auth) return sc;
+            return {
+              ...sc,
+              ...auth,
+              id: auth.scenarioId || sc.id,
+              scenarioId: auth.scenarioId || sc.scenarioId,
+              title: auth.title || sc.title,
+              userInput: auth.userInput || sc.userInput || sc.user_input,
+              user_input: auth.userInput || sc.user_input || sc.userInput,
+              expectedStatuses: Array.isArray(auth.expectedStatuses) && auth.expectedStatuses.length > 0 ? auth.expectedStatuses : (sc.expectedStatuses || []),
+              assertions: Array.isArray(auth.assertions) && auth.assertions.length > 0 ? auth.assertions : (sc.assertions || []),
+              expectedDbOutcome: auth.expectedDbOutcome || sc.expectedDbOutcome || '',
+              prerequisitePlan: Array.isArray(auth.prerequisitePlan) ? auth.prerequisitePlan : (sc.prerequisitePlan || []),
+              runtimeBindings: auth.runtimeBindings || sc.runtimeBindings || {},
+              requiredRole: auth.requiredRole || sc.requiredRole || '',
+              generationBatchId: auth.generationBatchId || sc.generationBatchId || null,
+              scenarioVersion: Number(auth.scenarioVersion) || Number(sc.scenarioVersion) || 1,
+            };
+          });
+        }
+      }
+
+      const finalTotalScenarios = scenariosToRun.length;
 
       // Create queued test run record in MongoDB Atlas
       const initialResults = scenariosToRun.map((sc, idx) => ({
@@ -459,12 +700,15 @@ export const TestRunController = {
         scenarioId: sc.id || sc.scenarioId || `SC-${idx + 1}`,
         scenarioTitle: sc.title || `Scenario ${idx + 1}`,
         category: sc.category || 'normal',
+        source: sc.source || 'AI Generated',
+        customTestId: sc.customTestId || null,
+        priority: sc.priority || 'Medium',
         status: 'PENDING',
         executionTimeMs: 0,
         toolCalls: [],
         steps: [],
         logs: [],
-        inputSubmitted: sc.user_input || sc.description || sc.title || '',
+        inputSubmitted: sc.user_input || sc.userInput || sc.description || sc.title || '',
         expectedBehavior: Array.isArray(sc.expected_behavior)
           ? sc.expected_behavior.join(' → ')
           : (sc.expectedBehavior || ''),
@@ -479,10 +723,10 @@ export const TestRunController = {
         repoUrl: resolvedAgent.repoUrl || '',
         commitHash: resolvedAgent.commitHash || '',
         scenarioId: scenariosToRun.length > 1 ? 'batch' : (scenariosToRun[0]?.id || 'SCN-001'),
-        scenarioTitle: scenariosToRun.length > 1 ? `Batch Test Run (${totalScenarios} Scenarios)` : (scenariosToRun[0]?.title || 'Single Scenario'),
+        scenarioTitle: scenariosToRun.length > 1 ? `Batch Test Run (${finalTotalScenarios} Scenarios)` : (scenariosToRun[0]?.title || 'Single Scenario'),
         status: 'QUEUED',
-        totalScenarios,
-        pendingScenarios: totalScenarios,
+        totalScenarios: finalTotalScenarios,
+        pendingScenarios: finalTotalScenarios,
         runningScenarios: 0,
         completedScenarios: 0,
         passedScenarios: 0,
@@ -494,6 +738,7 @@ export const TestRunController = {
         sandboxMetadata: {
           dockerAvailable: (await defaultDockerService.isAvailable()),
           allowProcessFallback: process.env.ALLOW_PROCESS_SANDBOX === 'true',
+          testingMode: normalizedMode,
         },
         results: initialResults,
         steps: [],
@@ -504,17 +749,18 @@ export const TestRunController = {
       // Emit live events for test run initialization
       defaultExecutionEvents.emitEvent(testRun.id, 'test_run_initialized', {
         status: 'QUEUED',
-        message: `Test run [${testRun.id}] initialized for agent ${resolvedAgent.name} with ${totalScenarios} scenario(s)`,
+        message: `Test run [${testRun.id}] initialized for agent ${resolvedAgent.name} with ${finalTotalScenarios} scenario(s) (${normalizedMode})`,
         data: {
           testRunId: testRun.id,
           agentId: resolvedAgent.id,
           agentName: resolvedAgent.name,
           repoUrl: resolvedAgent.repoUrl,
-          totalScenarios,
+          totalScenarios: finalTotalScenarios,
+          testingMode: normalizedMode,
         },
         metrics: {
-          totalScenarios,
-          pendingScenarios: totalScenarios,
+          totalScenarios: finalTotalScenarios,
+          pendingScenarios: finalTotalScenarios,
           runningScenarios: 0,
           passedScenarios: 0,
           failedScenarios: 0,
@@ -526,10 +772,11 @@ export const TestRunController = {
 
       defaultExecutionEvents.emitEvent(testRun.id, 'scenario_generation_completed', {
         status: 'QUEUED',
-        message: `${totalScenarios} dynamic scenario(s) queued for isolated sandbox execution`,
+        message: `${finalTotalScenarios} scenario(s) queued for isolated sandbox execution`,
         data: {
-          totalScenarios,
-          scenarios: scenariosToRun.map(s => ({ id: s.id, title: s.title, category: s.category })),
+          totalScenarios: finalTotalScenarios,
+          testingMode: normalizedMode,
+          scenarios: scenariosToRun.map(s => ({ id: s.id, title: s.title, category: s.category, source: s.source || 'AI Generated' })),
         },
       });
 
@@ -538,7 +785,8 @@ export const TestRunController = {
       return res.status(201).json({
         testRunId: testRun.id,
         status: 'QUEUED',
-        totalScenarios,
+        totalScenarios: finalTotalScenarios,
+        testingMode: normalizedMode,
         message: 'Test run queued for execution',
       });
     } catch (err) {
@@ -611,6 +859,8 @@ export const TestRunController = {
         failedScenarios: failedCount,
         unsupported: unsupportedCount,
         unsupportedScenarios: unsupportedCount,
+        blockedScenarios: run.blockedScenarios || (Array.isArray(run.results) ? run.results.filter(r => r.status === 'BLOCKED').length : 0),
+        readinessReport: run.readinessReport || null,
         errors: run.errorScenarios || 0,
         errorScenarios: run.errorScenarios || 0,
         timeouts: run.timeoutScenarios || 0,
@@ -809,13 +1059,42 @@ export const TestRunController = {
 
       if (run.status === 'RUNNING' || run.status === 'QUEUED') {
         activeRunCancelTokens.set(id, true);
+        await defaultScenarioRunner.abortRun(id);
+
+        const updatedResults = Array.isArray(run.results)
+          ? run.results.map(r =>
+              (r.status === 'RUNNING' || r.status === 'PENDING')
+                ? { ...r, status: 'CANCELLED', actualBehavior: 'Stopped by user' }
+                : r
+            )
+          : [];
+
+        const cancelledCount = updatedResults.filter(r => r.status === 'CANCELLED').length;
+
         await TestRunRepository.update(id, {
           status: 'STOPPED',
+          pendingScenarios: 0,
+          runningScenarios: 0,
+          cancelledScenarios: cancelledCount,
+          results: updatedResults,
+          finalResultText: 'Test run stopped by user.',
           completedAt: new Date().toISOString(),
         });
+
+        defaultExecutionEvents.emitEvent(id, 'test_run_status_changed', {
+          status: 'STOPPED',
+          message: `Test run [${id}] was stopped by user.`,
+          data: { testRunId: id, status: 'STOPPED', results: updatedResults },
+        });
+        defaultExecutionEvents.emitEvent(id, 'test_run_completed', {
+          status: 'STOPPED',
+          message: `Test run [${id}] stopped.`,
+          data: { testRunId: id, status: 'STOPPED', results: updatedResults },
+        });
+        defaultExecutionEvents.cleanupRun(id);
       }
 
-      return res.json({ message: 'Test run stopped', testRunId: id });
+      return res.json({ message: 'Test run stopped', testRunId: id, status: 'STOPPED' });
     } catch (err) {
       return res.status(500).json({ error: 'STOP_FAILED', message: err.message });
     }
@@ -826,6 +1105,7 @@ export const TestRunController = {
    */
   async _executeRunAsync(testRunId, scenarios, mockConfig = null, options = {}) {
     activeRunCancelTokens.set(testRunId, false);
+    defaultScenarioRunner.clearAbort(testRunId);
 
     // Initialize all scenarios in PENDING state so they are immediately visible in timeline
     const results = scenarios.map((scenario, index) => {
@@ -884,19 +1164,151 @@ export const TestRunController = {
     const allSteps = [];
     const allLogs = [];
 
+    // Pre-Execution Readiness Gate: verify repo, env, DB DNS SRV/TXT & live connectivity ONCE before executing tests
+    const readinessReport = await PreExecutionReadinessService.checkReadiness({
+      agent: options.agent || {},
+      effectiveEnv: options.agent?.environment || null,
+      workspaceDir: options.agent?.workspaceDir || null,
+      manifest: options.agent?.manifest || null,
+    }).catch((err) => ({
+      ready: false,
+      status: 'INFRASTRUCTURE_ERROR',
+      checkedAt: new Date().toISOString(),
+      checks: [],
+      primaryFailure: {
+        code: 'READINESS_CHECK_FAILED',
+        category: 'Infrastructure Error',
+        title: 'Pre-Execution Readiness Check Error',
+        message: err.message || 'Readiness check failed unexpectedly.',
+        redactedTarget: '',
+        resolutionSteps: ['Review backend logs and repository configuration, then retry.'],
+      },
+    }));
+
+    if (!readinessReport.ready) {
+      const pf = readinessReport.primaryFailure || {};
+      const runFailStatus = readinessReport.status || 'INFRASTRUCTURE_ERROR';
+      const nowIso = new Date().toISOString();
+
+      for (let i = 0; i < scenarios.length; i++) {
+        const sc = scenarios[i];
+        const scId = sc.id || sc.scenarioId || `SC-${i + 1}`;
+        const scStatus = i === 0 ? runFailStatus : 'BLOCKED';
+        const reason = i === 0
+          ? `${pf.title}: ${pf.message}`
+          : `Blocked by pre-execution readiness failure: ${pf.title} (${pf.code}).`;
+
+        results[i] = {
+          ...results[i],
+          id: scId,
+          scenarioId: scId,
+          scenarioTitle: sc.title || `Scenario ${i + 1}`,
+          category: sc.category || 'normal',
+          source: sc.source === 'ai_generated' ? 'AI Generated' : (sc.source || 'AI Generated'),
+          customTestId: sc.customTestId || null,
+          priority: sc.priority || 'Medium',
+          status: scStatus,
+          errorCode: pf.code || runFailStatus,
+          failureCategory: pf.category || 'Infrastructure Error',
+          failureReason: reason,
+          actualBehavior: reason,
+          evaluationExplanation: reason,
+          resolutionSteps: pf.resolutionSteps || [],
+          executionTimeMs: 0,
+          logs: [
+            {
+              timestamp: nowIso.substring(11, 23),
+              level: 'ERROR',
+              message: `[PRE_EXECUTION_READINESS] ${reason}`,
+            },
+          ],
+          executedAt: nowIso,
+        };
+
+        await FailedTestCaseService.recordExecutionOutcome({
+          userId: options.agent?.userId || null,
+          agent: options.agent || {},
+          scenario: sc,
+          result: results[i],
+          testRunId,
+          commitId: options.agent?.commitHash || '',
+        }).catch(() => {});
+      }
+
+      const finalText = `Execution stopped at pre-execution readiness check (${runFailStatus}): ${pf.message}`;
+      await TestRunRepository.update(testRunId, {
+        status: runFailStatus,
+        pendingScenarios: 0,
+        runningScenarios: 0,
+        completedScenarios: scenarios.length,
+        passedScenarios: 0,
+        failedScenarios: 0,
+        errorScenarios: runFailStatus === 'CONFIGURATION_ERROR' ? 1 : 0,
+        blockedScenarios: Math.max(0, scenarios.length - 1),
+        reliabilityScore: null,
+        readinessReport,
+        results,
+        finalResultText: finalText,
+        completedAt: nowIso,
+      }).catch(() => {});
+
+      defaultExecutionEvents.emitEvent(testRunId, 'test_run_completed', {
+        status: runFailStatus,
+        message: finalText,
+        data: { testRunId, status: runFailStatus, reliabilityScore: null, readinessReport, finalResultText: finalText, results },
+      });
+      return;
+    }
+
+    // Selective External Service Dependency Check: verify optional services (Brevo, Cloudinary, etc.)
+    // so only tests depending on an unavailable service are blocked while independent tests still run.
+    let externalServiceMap = {};
+    let detectedServiceKeys = [];
+    try {
+      const detectedServices = ExternalServiceConnectivityService.detectExternalServices({
+        manifest: options.agent?.manifest || {},
+        env: options.agent?.environment || {},
+        workspaceDir: options.agent?.workspaceDir || '',
+      });
+      detectedServiceKeys = detectedServices.map(s => s.serviceKey);
+      const nonDbServices = detectedServices.filter(s => s.serviceKey !== 'mongodb');
+      if (nonDbServices.length > 0 && (options.agent?.id || options.agent?._id)) {
+        const svcChecks = await Promise.all(
+          nonDbServices.map(s =>
+            ExternalServiceConnectivityService.verifyService({
+              agentId: String(options.agent.id || options.agent._id),
+              serviceKey: s.serviceKey,
+              userId: options.agent?.userId || null,
+              runFunctionalProbe: false,
+            }).catch(() => null)
+          )
+        );
+        for (const ch of svcChecks) {
+          if (ch?.serviceKey) externalServiceMap[ch.serviceKey] = ch;
+        }
+      }
+    } catch { /* non-fatal */ }
+
     for (let i = 0; i < scenarios.length; i++) {
       if (activeRunCancelTokens.get(testRunId) === true) {
-        console.log(`[testRunController] Run ${testRunId} cancelled.`);
+        console.log(`[testRunController] Run ${testRunId} cancelled before scenario ${i + 1}.`);
         for (let rem = i; rem < scenarios.length; rem++) {
-          if (results[rem] && results[rem].status === 'PENDING') {
+          if (results[rem] && (results[rem].status === 'PENDING' || results[rem].status === 'RUNNING')) {
             results[rem].status = 'CANCELLED';
-            results[rem].actualBehavior = 'Cancelled by user';
+            results[rem].actualBehavior = 'Stopped by user';
           }
         }
-        await TestRunRepository.update(testRunId, { results }).catch(() => {});
+        await TestRunRepository.update(testRunId, {
+          status: 'STOPPED',
+          pendingScenarios: 0,
+          runningScenarios: 0,
+          results,
+          completedAt: new Date().toISOString(),
+        }).catch(() => {});
         defaultExecutionEvents.emitEvent(testRunId, 'test_run_status_changed', {
-          status: 'CANCELLED',
+          status: 'STOPPED',
           message: `Test run [${testRunId}] was explicitly stopped by user.`,
+          data: { testRunId, status: 'STOPPED', results },
         });
         break;
       }
@@ -905,6 +1317,46 @@ export const TestRunController = {
       const scId = scenario.id || scenario.scenarioId || `SC-${i + 1}`;
       const scTitle = scenario.title || `Scenario ${i + 1}`;
 
+      // Block ONLY scenarios whose required external service (e.g. Brevo, Cloudinary) is unavailable
+      const reqDeps = ExternalServiceConnectivityService.inferScenarioDependencies(scenario, detectedServiceKeys);
+      const blockedDep = reqDeps
+        .filter(depKey => depKey !== 'mongodb' && externalServiceMap[depKey])
+        .map(depKey => externalServiceMap[depKey])
+        .find(svc => svc.status !== 'Connected' && svc.status !== 'Not Verified');
+
+      if (blockedDep) {
+        const nowIso = new Date().toISOString();
+        const reason = `Blocked by unavailable external service dependency "${blockedDep.name}" (${blockedDep.status}): ${blockedDep.errorReason || 'Service check failed.'}`;
+        results[i] = {
+          ...results[i],
+          id: scId,
+          scenarioId: scId,
+          scenarioTitle: scTitle,
+          category: scenario.category || 'normal',
+          source: scenario.source === 'ai_generated' ? 'AI Generated' : (scenario.source || 'AI Generated'),
+          customTestId: scenario.customTestId || null,
+          priority: scenario.priority || 'Medium',
+          status: 'BLOCKED',
+          errorCode: `DEPENDENCY_${blockedDep.serviceKey.toUpperCase()}_UNAVAILABLE`,
+          failureCategory: 'External Dependency Unavailable',
+          failureReason: reason,
+          actualBehavior: reason,
+          resolutionSteps: blockedDep.recommendedResolution ? [blockedDep.recommendedResolution] : [],
+          executionTimeMs: 0,
+          logs: [{ timestamp: nowIso.substring(11, 23), level: 'WARN', message: `[DEPENDENCY_GATE] ${reason}` }],
+          executedAt: nowIso,
+        };
+        await FailedTestCaseService.recordExecutionOutcome({
+          userId: options.agent?.userId || null,
+          agent: options.agent || {},
+          scenario,
+          result: results[i],
+          testRunId,
+          commitId: options.agent?.commitHash || '',
+        }).catch(() => {});
+        continue;
+      }
+
       // Mark current scenario as RUNNING in results array
       results[i] = {
         ...results[i],
@@ -912,8 +1364,11 @@ export const TestRunController = {
         scenarioId: scId,
         scenarioTitle: scTitle,
         category: scenario.category || 'normal',
+        source: scenario.source === 'ai_generated' ? 'AI Generated' : (scenario.source || results[i]?.source || 'AI Generated'),
+        customTestId: scenario.customTestId || results[i]?.customTestId || null,
+        priority: scenario.priority || results[i]?.priority || 'Medium',
         status: 'RUNNING',
-        inputSubmitted: scenario.user_input || scenario.description || scenario.title || '',
+        inputSubmitted: scenario.user_input || scenario.userInput || scenario.description || scenario.title || '',
         expectedBehavior: Array.isArray(scenario.expected_behavior)
           ? scenario.expected_behavior.join(' → ')
           : (scenario.expectedBehavior || ''),
@@ -987,9 +1442,38 @@ export const TestRunController = {
           testRunId,
         });
 
-        results[i] = result.toJSON();
-        totalDuration += result.executionTimeMs;
-        totalToolCalls += result.toolCalls.length;
+        // If user stopped the run while this scenario was executing, abort loop cleanly without overwriting STOPPED state
+        if (activeRunCancelTokens.get(testRunId) === true || result.status === 'CANCELLED') {
+          results[i] = {
+            ...(result.toJSON ? result.toJSON() : result),
+            status: 'CANCELLED',
+            actualBehavior: 'Stopped by user',
+          };
+          for (let rem = i + 1; rem < scenarios.length; rem++) {
+            if (results[rem] && (results[rem].status === 'PENDING' || results[rem].status === 'RUNNING')) {
+              results[rem].status = 'CANCELLED';
+              results[rem].actualBehavior = 'Stopped by user';
+            }
+          }
+          await TestRunRepository.update(testRunId, {
+            status: 'STOPPED',
+            pendingScenarios: 0,
+            runningScenarios: 0,
+            results,
+            completedAt: new Date().toISOString(),
+          }).catch(() => {});
+          defaultExecutionEvents.emitEvent(testRunId, 'test_run_status_changed', {
+            status: 'STOPPED',
+            message: `Test run [${testRunId}] stopped by user.`,
+            data: { testRunId, status: 'STOPPED', results },
+          });
+          break;
+        }
+
+        const serializedResult = typeof result?.toJSON === 'function' ? result.toJSON() : { ...result };
+        results[i] = serializedResult;
+        totalDuration += Number(serializedResult.executionTimeMs || serializedResult.durationMs || 0);
+        totalToolCalls += Array.isArray(serializedResult.toolCalls) ? serializedResult.toolCalls.length : 0;
 
         if (result.status === 'PASSED') {
           passed++;
@@ -997,9 +1481,9 @@ export const TestRunController = {
           timeouts++;
         } else if (['INFRA_ERROR', 'INFRASTRUCTURE_ERROR', 'RUNTIME_CONFIGURATION_ERROR', 'ENTRY_POINT_NOT_FOUND', 'AGENT_STARTUP_FAILURE', 'SANDBOX_UNAVAILABLE'].includes(result.status) || ['ENTRY_POINT_NOT_FOUND', 'AGENT_STARTUP_FAILURE', 'DEPENDENCY_INSTALLATION_ERROR', 'RUNTIME_CONFIGURATION_ERROR'].includes(result.errorCode)) {
           infraErrors++;
-        } else if (result.status === 'UNSUPPORTED') {
+        } else if (['UNSUPPORTED', 'BLOCKED', 'AUTH_NOT_CONFIGURED'].includes(result.status)) {
           unsupported++;
-        } else if (result.status === 'ERROR') {
+        } else if (['ERROR', 'INVALID_TEST_SETUP', 'REQUIRES_REVIEW', 'INTERRUPTED'].includes(result.status)) {
           errors++;
         } else {
           failed++;
@@ -1022,13 +1506,36 @@ export const TestRunController = {
         allSteps.push(...result.steps);
         allLogs.push(...result.logs);
 
+        // Sync execution history back to CustomTestCase when applicable
+        if (scenario.customTestId) {
+          await CustomTestCaseService.recordCustomTestOutcome({
+            customTestId: scenario.customTestId,
+            userId: options.agent?.userId || null,
+            agent: options.agent || {},
+            result: results[i],
+            testRunId,
+            commitId: options.agent?.commitHash || '',
+            branch: options.agent?.branch || 'main',
+          }).catch(err => console.warn('[testRunController] CustomTestCase outcome sync warning:', err.message));
+        }
+
+        // Automatically persist failed test cases (and update Fixed / Regression transitions)
+        await FailedTestCaseService.recordExecutionOutcome({
+          userId: options.agent?.userId || null,
+          agent: options.agent || {},
+          scenario,
+          result: results[i],
+          testRunId,
+          commitId: options.agent?.commitHash || '',
+        }).catch(err => console.warn('[testRunController] FailedTestCase persistence warning:', err.message));
+
         const completed = i + 1;
         const pending = Math.max(0, scenarios.length - completed);
         const running = pending > 0 ? 1 : 0;
         const behavioralCompleted = passed + failed;
         const currentScore = behavioralCompleted > 0
           ? Math.round((passed / behavioralCompleted) * 100)
-          : (infraErrors > 0 ? 0 : 100);
+          : null;
 
         const currentMetrics = {
           totalScenarios: scenarios.length,
@@ -1081,7 +1588,7 @@ export const TestRunController = {
           message: `Completed ${completed} of ${scenarios.length} scenarios (${passed} passed, ${failed} failed)`,
           metrics: currentMetrics,
           data: {
-            result: result.toJSON(),
+            result: serializedResult,
             results,
           },
         });
@@ -1139,9 +1646,14 @@ export const TestRunController = {
     }
 
     activeRunCancelTokens.delete(testRunId);
+    defaultScenarioRunner.clearAbort(testRunId);
 
     const currentRun = await TestRunRepository.findById(testRunId).catch(() => null);
     const isCancelled = currentRun?.status === 'STOPPED';
+
+    if (isCancelled) {
+      defaultExecutionEvents.cleanupRun(testRunId);
+    }
 
     if (!isCancelled) {
       let finalStatus = 'COMPLETED';
@@ -1156,7 +1668,7 @@ export const TestRunController = {
       const behavioralTotal = passed + failed;
       const finalScore = behavioralTotal > 0
         ? Math.round((passed / behavioralTotal) * 100)
-        : (infraErrors > 0 ? 0 : 100);
+        : null;
 
       let finalResultText = `All ${passed} scenarios passed successfully.`;
       if (finalStatus === 'INFRA_ERROR') {
@@ -1186,16 +1698,17 @@ export const TestRunController = {
         errorScenarios: errors,
         timeoutScenarios: timeouts,
         unsupportedScenarios: unsupported,
+        readinessReport,
         completedAt: new Date().toISOString(),
         reliabilityScore: finalScore,
         finalResultText,
       }).catch(err => console.warn('[testRunController] Final Mongo update warning:', err.message));
 
-      console.log(`[testRunController] Run ${testRunId} finished with status: ${finalStatus} (Score: ${finalScore}%). Initiating AI trace evaluation...`);
+      console.log(`[testRunController] Run ${testRunId} finished with status: ${finalStatus} (Score: ${finalScore === null ? 'N/A' : `${finalScore}%`}). Initiating AI trace evaluation...`);
 
       defaultExecutionEvents.emitEvent(testRunId, 'test_run_completed', {
         status: finalStatus,
-        message: `Test run finished: ${finalStatus}. Final reliability score: ${finalScore}%`,
+        message: `Test run finished: ${finalStatus}. Final reliability score: ${finalScore === null ? 'N/A' : `${finalScore}%`}`,
         data: {
           testRunId,
           status: finalStatus,
@@ -1279,8 +1792,10 @@ export const TestRunController = {
 
         for (let i = 0; i < results.length; i++) {
           if (results[i].status === 'RUNNING' || results[i].status === 'PENDING') {
-            results[i].status = 'ERROR';
-            results[i].errorCode = 'EXECUTION_ERROR';
+            results[i].status = 'INFRASTRUCTURE_ERROR';
+            results[i].errorCode = 'INTERRUPTED_BY_RESTART';
+            results[i].failureCategory = 'INFRASTRUCTURE';
+            results[i].isBehavioralFailure = false;
             results[i].failureReason = 'Execution process was interrupted by server restart or process exit.';
             results[i].actualBehavior = 'Interrupted: Server restarted during execution.';
             eCount++;
@@ -1288,20 +1803,21 @@ export const TestRunController = {
             pCount++;
           } else if (results[i].status === 'FAILED') {
             fCount++;
-          } else if (results[i].status === 'ERROR') {
+          } else if (results[i].status === 'ERROR' || results[i].status === 'INFRASTRUCTURE_ERROR') {
             eCount++;
           }
         }
 
         const totalScenarios = results.length || run.totalScenarios || 0;
         const totalEvaluated = pCount + fCount;
-        const score = totalEvaluated > 0 ? Math.round((pCount / totalEvaluated) * 100) : 0;
+        const score = totalEvaluated > 0 ? Math.round((pCount / totalEvaluated) * 100) : null;
+        const nextRunStatus = totalEvaluated === 0 ? 'INFRA_ERROR' : (fCount > 0 ? 'FAILED' : 'COMPLETED');
 
         await MongoTestRun.updateOne(
           { _id: run._id },
           {
             $set: {
-              status: 'FAILED',
+              status: nextRunStatus,
               pendingScenarios: 0,
               runningScenarios: 0,
               completedScenarios: totalScenarios,

@@ -39,6 +39,7 @@ import { SeverityBadge, StatusBadge, CategoryBadge } from '../common/Badge';
 import { Modal } from '../common/Modal';
 import { NavPage } from '../layout/Sidebar';
 import { ScenarioGeneratorForm, AgentData, GenerationConfig } from './ScenarioGeneratorForm';
+import { CustomTestCasesSection } from '../dashboard/CustomTestCasesSection';
 import { apiFetch } from '../../api/client';
 
 interface TestScenariosPageProps {
@@ -52,11 +53,69 @@ interface TestScenariosPageProps {
 /** Summary displayed after a successful generation run */
 interface GenerationSummary {
   total: number;
+  requestedCount?: number;
+  savedCount?: number;
   normal: number;
   edge_cases: number;
   failure_cases: number;
   adversarial: number;
-  metadata: ScenarioGenerationResult['metadata'];
+  metadata: ScenarioGenerationResult['metadata'] & {
+    requested?: number;
+    saved?: number;
+    replacementCount?: number;
+    deduplicatedSemanticCount?: number;
+    rejectedCount?: number;
+    nonDuplicateRejectedCount?: number;
+    regeneratedPasses?: number;
+    shortfallReason?: string | null;
+  };
+}
+
+function normalizeCategoryGroup(cat: string): 'normal' | 'edge_case' | 'failure' | 'adversarial' {
+  const c = String(cat || '').toLowerCase();
+  if (
+    c === 'adversarial' ||
+    c.includes('prompt_injection') ||
+    c.includes('inject') ||
+    c.includes('hallucin') ||
+    c.includes('goal_drift') ||
+    c.includes('unauthor') ||
+    c.includes('permission') ||
+    c.includes('destructive') ||
+    c.includes('security') ||
+    c.includes('rbac')
+  ) {
+    return 'adversarial';
+  }
+  if (
+    c === 'failure' ||
+    c.includes('api_failure') ||
+    c.includes('fail') ||
+    c.includes('timeout') ||
+    c.includes('ratelimit') ||
+    c.includes('rate_limit') ||
+    c.includes('tool_call_loop') ||
+    c.includes('unexpected_tool') ||
+    c.includes('resource_limit')
+  ) {
+    return 'failure';
+  }
+  if (
+    c === 'edge_case' ||
+    c === 'edge case' ||
+    c.includes('edge') ||
+    c.includes('missing_malformed') ||
+    c.includes('malformed') ||
+    c.includes('ambiguous') ||
+    c.includes('argument') ||
+    c.includes('contradict') ||
+    c.includes('overconfid') ||
+    c.includes('boundary') ||
+    c.includes('validation')
+  ) {
+    return 'edge_case';
+  }
+  return 'normal';
 }
 
 export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
@@ -81,7 +140,7 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
   // ─── Repository Tagging & History State ──────────────────────────────────────
   const [currentRepoTag, setCurrentRepoTag] = useState<string>('');
   const [currentRepoUrl, setCurrentRepoUrl] = useState<string>('');
-  const [viewTab, setViewTab] = useState<'active' | 'history'>('active');
+  const [viewTab, setViewTab] = useState<'active' | 'custom' | 'history'>('active');
   const [historyGroups, setHistoryGroups] = useState<RepoHistoryGroup[]>([]);
   const [isSwitchRepoModalOpen, setIsSwitchRepoModalOpen] = useState(false);
   const [newRepoTagInput, setNewRepoTagInput] = useState('');
@@ -95,6 +154,7 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [regeneratingId, setRegeneratingId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [isDeletingAll, setIsDeletingAll] = useState(false);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
 
   // ─── Connected Agents & Repository Specs ────────────────────────────────────
@@ -168,10 +228,12 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
   // Environment variables modal state for execution readiness
   const [envModalOpen, setEnvModalOpen] = useState(false);
   const [envInputs, setEnvInputs] = useState<Record<string, string>>({});
+  const [newEnvKey, setNewEnvKey] = useState('');
+  const [newEnvValue, setNewEnvValue] = useState('');
   const [savingEnv, setSavingEnv] = useState(false);
   const [envSaveError, setEnvSaveError] = useState<string | null>(null);
 
-  const handleOpenEnvModalFromError = () => {
+  const handleOpenEnvModalFromError = async () => {
     const initial: Record<string, string> = {};
     if (generationError && generationError.includes('environment variables before running tests:')) {
       const parts = generationError.split('environment variables before running tests:')[1];
@@ -192,9 +254,50 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
         initial[r.name] = r.defaultValue || '';
       }
     }
+    const existingSaved = selectedAgent?.environment || selectedAgent?.manifest?.environment || {};
+    for (const [k, v] of Object.entries(existingSaved)) {
+      if (v !== undefined && v !== null) initial[k] = String(v);
+    }
+
+    const targetAgentId = selectedAgent?.id || selectedAgent?._id || activeAgentId;
+    if (targetAgentId) {
+      try {
+        const res = await apiFetch(`/api/agents/${targetAgentId}/requirements`);
+        if (res.ok) {
+          const data = await res.json();
+          for (const r of data.schema?.requirements || []) {
+            if (initial[r.key] === undefined) initial[r.key] = r.defaultValue || '';
+          }
+          for (const [k, v] of Object.entries(data.savedEnvironment || {})) {
+            if (v !== undefined && v !== null) initial[k] = String(v);
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+
     setEnvInputs(initial);
+    setNewEnvKey('');
+    setNewEnvValue('');
     setEnvSaveError(null);
     setEnvModalOpen(true);
+  };
+
+  const handleAddCustomEnvVar = () => {
+    const cleanKey = newEnvKey.trim().toUpperCase().replace(/\s+/g, '_');
+    if (!cleanKey) {
+      setEnvSaveError('Please enter an environment variable name.');
+      return;
+    }
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(cleanKey)) {
+      setEnvSaveError('Environment variable name must use letters, numbers, and underscores only.');
+      return;
+    }
+    setEnvInputs((prev) => ({ ...prev, [cleanKey]: newEnvValue }));
+    setNewEnvKey('');
+    setNewEnvValue('');
+    setEnvSaveError(null);
   };
 
   const handleAutofillMock = () => {
@@ -219,19 +322,33 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
     setSavingEnv(true);
     setEnvSaveError(null);
     try {
+      const finalPayload: Record<string, string> = { ...envInputs };
+      const pendingKey = newEnvKey.trim().toUpperCase().replace(/\s+/g, '_');
+      if (pendingKey) {
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(pendingKey)) {
+          throw new Error('Environment variable name must use letters, numbers, and underscores only.');
+        }
+        finalPayload[pendingKey] = newEnvValue;
+      }
+
+      const existingKeys = Object.keys(selectedAgent?.environment || selectedAgent?.manifest?.environment || {});
+      const removedKeys = existingKeys.filter((k) => !(k in finalPayload));
+
       const res = await apiFetch(`/api/agents/${targetAgentId}/environment`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ environment: envInputs }),
+        body: JSON.stringify({ environment: finalPayload, removedKeys }),
       });
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.message || 'Failed to save environment variables');
       }
       setEnvModalOpen(false);
+      setNewEnvKey('');
+      setNewEnvValue('');
       setGenerationError(null);
       await loadAgents();
-      setActionMessage('Environment variables saved! Agent is now READY for sandbox execution.');
+      setActionMessage('Environment variables saved to database! Agent is now READY for sandbox execution.');
       setTimeout(() => setActionMessage(null), 4000);
     } catch (err: any) {
       setEnvSaveError(err.message || 'Failed to save environment variables');
@@ -408,7 +525,14 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
       const targetAgentId = effectiveAgent?.id || selectedAgentId || activeAgentId;
       const targetAgentName = effectiveAgent?.name || currentRepoTag || 'Configured AI Agent';
 
-      const scenariosPayload = filteredScenarios.map(s => {
+      // Prefer scenarios strictly belonging to the selected generationBatchId when present
+      const batchIdFilter = (typeof window !== 'undefined' && window.localStorage.getItem(`sss_selected_batch_${targetAgentId}`)) || '';
+      const batchScoped = batchIdFilter
+        ? filteredScenarios.filter(s => (s as any).generationBatchId === batchIdFilter)
+        : [];
+      const scenariosToRun = batchScoped.length > 0 ? batchScoped : filteredScenarios;
+
+      const scenariosPayload = scenariosToRun.map(s => {
         const rawUserInput = (s as any).userInput || (s as any).user_input || s.description || s.title;
         let expectedBehavior: string[] = [];
         if (Array.isArray((s as any).expectedBehavior)) {
@@ -423,12 +547,25 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
 
         return {
           id: s.id || (s as any).scenarioId,
+          scenarioId: (s as any).scenarioId || s.id,
           title: s.title,
           description: s.description || s.title,
+          repositoryDomain: (s as any).repositoryDomain || '',
+          targetFeature: (s as any).targetFeature || '',
+          sourceReference: (s as any).sourceReference || null,
           user_input: rawUserInput,
+          userInput: rawUserInput,
           category: s.category || 'normal',
           risk_level: (s as any).riskLevel || (s as any).risk || 'medium',
           expected_behavior: expectedBehavior,
+          expectedStatuses: Array.isArray((s as any).expectedStatuses) ? (s as any).expectedStatuses : [],
+          expectedDbOutcome: (s as any).expectedDbOutcome || '',
+          prerequisitePlan: Array.isArray((s as any).prerequisitePlan) ? (s as any).prerequisitePlan : [],
+          runtimeBindings: (s as any).runtimeBindings || {},
+          requiredRole: (s as any).requiredRole || '',
+          assertions: Array.isArray((s as any).assertions) ? (s as any).assertions : [],
+          generationBatchId: (s as any).generationBatchId || null,
+          scenarioVersion: (s as any).scenarioVersion || 1,
           failure_conditions: s.failureConditions || [],
           available_tools: (s as any).availableTools || effectiveAgent?.tools || [],
         };
@@ -441,6 +578,7 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
           agentId: targetAgentId,
           agentName: targetAgentName,
           agentVersion: effectiveAgent?.version || 'v1.0',
+          generationBatchId: batchIdFilter || undefined,
           scenarios: scenariosPayload,
         }),
       });
@@ -579,6 +717,40 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
     }
   };
 
+  const handleDeleteAllScenarios = async () => {
+    if (scenarios.length === 0 || isDeletingAll) return;
+    const scopeLabel = selectedAgent?.name ? ` for "${selectedAgent.name}"` : '';
+    if (!window.confirm(`Are you sure you want to permanently delete all ${scenarios.length} test case(s)${scopeLabel} from MongoDB? This cannot be undone.`)) {
+      return;
+    }
+    setIsDeletingAll(true);
+    try {
+      const targetAgent = selectedAgent?.id || activeAgentId;
+      const agentQuery = targetAgent ? `?agentId=${encodeURIComponent(targetAgent)}` : '';
+      const res = await apiFetch(`/api/scenarios${agentQuery}`, {
+        method: 'DELETE',
+      });
+      if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        const removedCount = typeof data.deletedCount === 'number' ? data.deletedCount : scenarios.length;
+        setScenarios([]);
+        setGenerationSummary(null);
+        setIsEditModalOpen(false);
+        setEditingScenario(null);
+        setActionMessage(`🗑️ Deleted ${removedCount} test case(s)${scopeLabel} from MongoDB.`);
+        setTimeout(() => setActionMessage(null), 4000);
+      } else {
+        const errData = await res.json().catch(() => ({}));
+        alert(errData.error || errData.message || `Failed to delete all scenarios from MongoDB (HTTP ${res.status}).`);
+      }
+    } catch (err: any) {
+      console.error('[TestScenariosPage] Delete all failed:', err);
+      alert(err.message || 'Failed to delete all scenarios.');
+    } finally {
+      setIsDeletingAll(false);
+    }
+  };
+
   // Filter options
   const categories: string[] = [
     'All',
@@ -631,7 +803,8 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
 
     const matchesCategory =
       selectedCategory === 'All' ||
-      item.category.toLowerCase() === selectedCategory.toLowerCase();
+      item.category.toLowerCase() === selectedCategory.toLowerCase() ||
+      normalizeCategoryGroup(item.category) === normalizeCategoryGroup(selectedCategory);
 
     const matchesRisk =
       selectedRisk === 'All' ||
@@ -674,7 +847,7 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
           agentId: selectedAgent?.id || selectedAgent?._id || activeAgentId || agentData.name,
           agentDescription: agentData.description,
           agentType: agentData.domain,
-          requirements: `${agentData.goal || ''} ${agentData.systemPrompt || ''}`,
+          requirements: [agentData.goal, agentData.systemPrompt].filter(Boolean).join('\n'),
           numberOfScenarios: totalCount || 12,
           agentData,
           generationConfig,
@@ -696,7 +869,11 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
       const newGenerated: TestScenario[] = data.scenarios.map((s: any) => ({
         id: s.id || `SCN-${Math.floor(1000 + Math.random() * 9000)}`,
         title: s.title || 'Untitled Scenario',
-        description: s.user_input || '',
+        description: s.description || s.user_input || '',
+        repositoryDomain: s.repositoryDomain || '',
+        targetFeature: s.targetFeature || '',
+        sourceReference: s.sourceReference || null,
+        expectedOutput: s.expectedOutput || '',
         category: s.category || 'normal',
         riskLevel: s.risk_level
           ? s.risk_level.charAt(0).toUpperCase() + s.risk_level.slice(1)
@@ -713,13 +890,23 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
         failureConditions: Array.isArray(s.failure_conditions) ? s.failure_conditions : [],
       }));
 
+      if (data.generationBatchId && activeAgentId && typeof window !== 'undefined') {
+        window.localStorage.setItem(`sss_selected_batch_${activeAgentId}`, data.generationBatchId);
+      }
+
       if (activeAgentId) {
         fetchScenarios(activeAgentId);
       } else {
         setScenarios(newGenerated);
       }
 
-      setActionMessage(`✨ Successfully generated ${newGenerated.length} test scenarios using Gemini AI for ${activeRepoTag}!`);
+      const requestedCount = data.requestedCount ?? (totalCount || 12);
+      const savedCount = data.savedCount ?? data.total ?? newGenerated.length;
+      if (savedCount === requestedCount) {
+        setActionMessage(`✨ ${savedCount} out of ${requestedCount} valid test cases generated successfully for ${activeRepoTag}!`);
+      } else {
+        setActionMessage(`Generated ${savedCount} out of ${requestedCount} requested valid test cases for ${activeRepoTag}.`);
+      }
       setTimeout(() => {
         const el = document.getElementById('active-test-cases-section');
         if (el) {
@@ -728,22 +915,62 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
       }, 150);
 
       setGenerationSummary({
-        total: data.total ?? newGenerated.length,
-        normal: data.normal ?? 0,
-        edge_cases: data.edge_cases ?? 0,
-        failure_cases: data.failure_cases ?? 0,
-        adversarial: data.adversarial ?? 0,
-        metadata: data.metadata ?? {
-          generated: newGenerated.length,
-          validated: newGenerated.length,
-          deduplicated: 0,
-          rejected: 0,
-          retries: 0,
+        total: savedCount,
+        requestedCount,
+        savedCount,
+        normal: data.normal ?? newGenerated.filter(s => normalizeCategoryGroup(s.category) === 'normal').length,
+        edge_cases: data.edge_cases ?? newGenerated.filter(s => normalizeCategoryGroup(s.category) === 'edge_case').length,
+        failure_cases: data.failure_cases ?? newGenerated.filter(s => normalizeCategoryGroup(s.category) === 'failure').length,
+        adversarial: data.adversarial ?? newGenerated.filter(s => normalizeCategoryGroup(s.category) === 'adversarial').length,
+        metadata: {
+          requested: data.metadata?.requested ?? requestedCount,
+          generated: data.metadata?.generated ?? newGenerated.length,
+          validated: data.metadata?.validated ?? newGenerated.length,
+          deduplicated: data.metadata?.deduplicated ?? data.metadata?.deduplicatedSemanticCount ?? 0,
+          deduplicatedSemanticCount: data.metadata?.deduplicatedSemanticCount ?? data.metadata?.deduplicated ?? 0,
+          rejected: data.metadata?.rejected ?? data.metadata?.rejectedCount ?? 0,
+          rejectedCount: data.metadata?.rejectedCount ?? data.metadata?.rejected ?? 0,
+          nonDuplicateRejectedCount: data.metadata?.nonDuplicateRejectedCount ?? 0,
+          replacementCount: data.metadata?.replacementCount ?? 0,
+          regeneratedPasses: data.metadata?.regeneratedPasses ?? 0,
+          shortfallReason: data.metadata?.shortfallReason ?? null,
+          saved: data.metadata?.saved ?? savedCount,
+          retries: data.metadata?.retries ?? 0,
         },
       });
     } catch (err: any) {
       console.error('[TestScenariosPage] Generation error:', err);
       setGenerationError(err.message || 'Failed to generate scenarios.');
+    } finally {
+      setIsGenerating(false);
+    }
+  };
+
+  const handleGenerateRemaining = async () => {
+    const batchId = (typeof window !== 'undefined' && activeAgentId ? window.localStorage.getItem(`sss_selected_batch_${activeAgentId}`) : '') || '';
+    if (!activeAgentId || !batchId || !generationSummary) return;
+    setIsGenerating(true);
+    setGenerationError(null);
+    try {
+      const res = await apiFetch('/api/scenarios/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          agentId: activeAgentId,
+          generationBatchId: batchId,
+          numberOfScenarios: generationSummary.requestedCount ?? 10,
+          preserveExistingBatch: true,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || 'Failed to generate remaining test cases.');
+      await fetchScenarios(activeAgentId);
+      const savedCount = data.savedCount ?? data.total ?? 0;
+      const requestedCount = data.requestedCount ?? generationSummary.requestedCount ?? 10;
+      setActionMessage(`Completed batch ${batchId}: ${savedCount}/${requestedCount} valid test cases ready.`);
+      setGenerationSummary((prev: any) => prev ? { ...prev, savedCount, total: savedCount } : prev);
+    } catch (err: any) {
+      setGenerationError(err.message || 'Failed to generate remaining test cases.');
     } finally {
       setIsGenerating(false);
     }
@@ -771,7 +998,7 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
   };
 
   const countBy = (cat: string) =>
-    scenarios.filter(s => s.category.toLowerCase() === cat).length;
+    scenarios.filter(s => normalizeCategoryGroup(s.category) === cat).length;
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto">
@@ -804,6 +1031,31 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
       />
 
       <div className="space-y-6">
+          {/* Live Generation Progress & Deficit Completion */}
+          {isGenerating && (
+            <div className="flex items-center justify-between gap-2 bg-[#00D4FF]/10 border border-[#00D4FF]/30 text-[#00D4FF] p-3 rounded-lg text-xs">
+              <div className="flex items-center gap-2">
+                <Sparkles className="h-4 w-4 animate-spin text-[#00D4FF] flex-shrink-0" />
+                <span>Generating & validating repository-grounded test cases (compiler + readiness gate + semantic deduplication)...</span>
+              </div>
+            </div>
+          )}
+
+          {generationSummary && (generationSummary.savedCount ?? 0) < (generationSummary.requestedCount ?? 0) && !isGenerating && (
+            <div className="flex items-center justify-between gap-2 bg-[#F59E0B]/10 border border-[#F59E0B]/30 text-[#F59E0B] p-3 rounded-lg text-xs">
+              <span>
+                Batch incomplete: {generationSummary.savedCount ?? 0}/{generationSummary.requestedCount ?? 0} validated
+                {generationSummary.metadata?.generated ? ` (raw: ${generationSummary.metadata.generated}, rejected: ${generationSummary.metadata.rejectedCount || 0}, duplicates: ${generationSummary.metadata.deduplicatedSemanticCount || 0})` : ''}.
+              </span>
+              <button
+                onClick={handleGenerateRemaining}
+                className="px-3 py-1 rounded-md bg-[#F59E0B] text-[#070A12] font-semibold hover:bg-[#FBBF24] transition-colors"
+              >
+                Generate Remaining Test Cases ({(generationSummary.requestedCount ?? 0) - (generationSummary.savedCount ?? 0)})
+              </button>
+            </div>
+          )}
+
           {/* Action Success Alert */}
           {actionMessage && (
             <div className="flex items-center justify-between gap-2 bg-[#00D4FF]/10 border border-[#00D4FF]/30 text-[#00D4FF] p-3 rounded-lg text-xs animate-in fade-in">
@@ -847,6 +1099,18 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
                 }`}>
                   {scenarios.length}
                 </span>
+              </button>
+
+              <button
+                onClick={() => setViewTab('custom')}
+                className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                  viewTab === 'custom'
+                    ? 'border border-[#34D399]/30 bg-[#34D399]/15 text-[#34D399] shadow-sm font-semibold'
+                    : 'text-[#94A3B8] hover:text-[#F5F7FF] hover:bg-[#111827]'
+                }`}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Custom Test Cases</span>
               </button>
 
               <button
@@ -912,35 +1176,64 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
           )}
 
           {/* Generation Success Summary */}
-          {generationSummary && !generationError && (
-            <div className="flex items-start gap-2 bg-[#34D399]/10 border border-[#34D399]/30 text-[#34D399] p-3 rounded-lg text-xs">
-              <CheckCircle2 className="h-4 w-4 flex-shrink-0 mt-0.5" />
-              <div className="space-y-1">
-                <div className="font-semibold">
-                  ✓ Generated {generationSummary.total} scenario{generationSummary.total !== 1 ? 's' : ''} successfully
-                </div>
-                <div className="text-[#34D399]/90 font-mono">
-                  Normal: {generationSummary.normal} &nbsp;|&nbsp;
-                  Edge Cases: {generationSummary.edge_cases} &nbsp;|&nbsp;
-                  Failures: {generationSummary.failure_cases} &nbsp;|&nbsp;
-                  Adversarial: {generationSummary.adversarial}
-                </div>
-                {generationSummary.metadata && (
-                  <div className="text-[#34D399]/70 font-mono text-[10px]">
-                    LLM generated: {generationSummary.metadata.generated} &nbsp;|&nbsp;
-                    Validated: {generationSummary.metadata.validated} &nbsp;|&nbsp;
-                    Deduped removed: {generationSummary.metadata.deduplicated} &nbsp;|&nbsp;
-                    Rejected: {generationSummary.metadata.rejected}
-                    {generationSummary.metadata.retries > 0 && (
-                      <> &nbsp;|&nbsp; LLM retries: {generationSummary.metadata.retries}</>
-                    )}
+          {generationSummary && !generationError && (() => {
+            const reqCount = generationSummary.requestedCount ?? generationSummary.metadata?.requested ?? generationSummary.total;
+            const savCount = generationSummary.savedCount ?? generationSummary.metadata?.saved ?? generationSummary.total;
+            const isComplete = savCount === reqCount;
+            const dupCount = generationSummary.metadata?.deduplicatedSemanticCount ?? generationSummary.metadata?.deduplicated ?? 0;
+            const rejCount = generationSummary.metadata?.rejectedCount ?? generationSummary.metadata?.rejected ?? 0;
+            const repCount = generationSummary.metadata?.replacementCount ?? 0;
+            return (
+              <div className={`flex items-start gap-2 p-3 rounded-lg text-xs border ${
+                isComplete
+                  ? 'bg-[#34D399]/10 border-[#34D399]/30 text-[#34D399]'
+                  : 'bg-[#FBBF24]/10 border-[#FBBF24]/30 text-[#FBBF24]'
+              }`}>
+                <CheckCircle2 className="h-4 w-4 flex-shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <div className="font-semibold">
+                    {isComplete
+                      ? `${savCount} out of ${reqCount} valid test cases generated successfully`
+                      : `${savCount} out of ${reqCount} valid test cases generated and saved`}
                   </div>
-                )}
+                  <div className="opacity-90 font-mono">
+                    Normal: {generationSummary.normal} &nbsp;|&nbsp;
+                    Edge Cases: {generationSummary.edge_cases} &nbsp;|&nbsp;
+                    Failures: {generationSummary.failure_cases} &nbsp;|&nbsp;
+                    Adversarial: {generationSummary.adversarial}
+                  </div>
+                  {generationSummary.metadata && (
+                    <div className="opacity-80 font-mono text-[10px]">
+                      Requested: {reqCount} &nbsp;|&nbsp;
+                      Generated: {generationSummary.metadata.generated} &nbsp;|&nbsp;
+                      Validated: {generationSummary.metadata.validated} &nbsp;|&nbsp;
+                      Rejected: {rejCount} &nbsp;|&nbsp;
+                      Duplicates: {dupCount} &nbsp;|&nbsp;
+                      Replacements: {repCount} &nbsp;|&nbsp;
+                      Saved: {savCount}
+                      {(generationSummary.metadata.retries ?? 0) > 0 && (
+                        <> &nbsp;|&nbsp; LLM retries: {generationSummary.metadata.retries}</>
+                      )}
+                    </div>
+                  )}
+                  {!isComplete && generationSummary.metadata?.shortfallReason && (
+                    <div className="text-[11px] opacity-90">{generationSummary.metadata.shortfallReason}</div>
+                  )}
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
-          {viewTab === 'active' ? (
+          {viewTab === 'custom' ? (
+            <CustomTestCasesSection
+              selectedAgentId={selectedAgent?.id || activeAgentId}
+              onLaunchRun={(runId) => {
+                if (onSelectRun) onSelectRun(runId);
+                else onNavigate('runs');
+              }}
+              onNavigate={onNavigate}
+            />
+          ) : viewTab === 'active' ? (
             <>
               {/* Statistics and Actions */}
               <div className="flex items-center justify-between rounded-xl border border-[#202B40] bg-[#0C111C] p-4 text-xs">
@@ -995,6 +1288,19 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
                   >
                     <Upload className="h-3.5 w-3.5 text-[#94A3B8]" />
                     <span>Export JSON</span>
+                  </button>
+                  <button
+                    onClick={handleDeleteAllScenarios}
+                    disabled={isDeletingAll || scenarios.length === 0}
+                    title="Permanently delete all active test cases from MongoDB"
+                    className="flex items-center gap-1.5 rounded-lg border border-[#FB4D6A]/40 bg-[#FB4D6A]/10 hover:bg-[#FB4D6A]/20 px-3.5 py-1.5 text-xs font-semibold text-[#FB4D6A] disabled:opacity-40 transition-colors"
+                  >
+                    {isDeletingAll ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Trash2 className="h-3.5 w-3.5" />
+                    )}
+                    <span>{isDeletingAll ? 'Deleting...' : `Delete All (${scenarios.length})`}</span>
                   </button>
                 </div>
               </div>
@@ -1208,9 +1514,36 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
                                 <td colSpan={8} className="p-4 border-t border-[#202B40]/60">
                                   <div className="space-y-4 text-xs">
                                     {scenario.objective && (
-                                      <div className="p-2.5 bg-[#00D4FF]/10 border border-[#00D4FF]/30 rounded-lg text-[#00D4FF] text-xs">
-                                        <strong className="text-[#00D4FF]">Objective: </strong>
-                                        {scenario.objective}
+                                      <div className="p-2.5 bg-[#00D4FF]/10 border border-[#00D4FF]/30 rounded-lg text-[#00D4FF] text-xs space-y-1.5">
+                                        <div>
+                                          <strong className="text-[#00D4FF]">Objective: </strong>
+                                          {scenario.objective}
+                                        </div>
+                                        {((scenario as any).repositoryDomain || (scenario as any).targetFeature || (scenario as any).sourceReference) && (
+                                          <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono pt-1 border-t border-[#00D4FF]/20">
+                                            {(scenario as any).repositoryDomain && (
+                                              <span className="px-2 py-0.5 rounded bg-[#0C111C] border border-[#202B40] text-[#94A3B8]">
+                                                Domain: <strong className="text-[#F5F7FF]">{(scenario as any).repositoryDomain}</strong>
+                                              </span>
+                                            )}
+                                            {(scenario as any).targetFeature && (
+                                              <span className="px-2 py-0.5 rounded bg-[#0C111C] border border-[#202B40] text-[#94A3B8]">
+                                                Feature: <strong className="text-[#34D399]">{(scenario as any).targetFeature}</strong>
+                                              </span>
+                                            )}
+                                            {(scenario as any).sourceReference?.endpoint && (
+                                              <span className="px-2 py-0.5 rounded bg-[#0C111C] border border-[#202B40] text-[#00D4FF]">
+                                                Endpoint: {(scenario as any).sourceReference.endpoint}
+                                              </span>
+                                            )}
+                                            {(scenario as any).sourceReference?.file && (
+                                              <span className="px-2 py-0.5 rounded bg-[#0C111C] border border-[#202B40] text-[#8B5CF6]">
+                                                Source: {(scenario as any).sourceReference.file}
+                                                {(scenario as any).sourceReference?.functionName ? `#${(scenario as any).sourceReference.functionName}` : ''}
+                                              </span>
+                                            )}
+                                          </div>
+                                        )}
                                       </div>
                                     )}
 
@@ -1435,7 +1768,7 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
                             <tbody className="divide-y divide-[#202B40]/40 text-[#F5F7FF]">
                               {group.scenarios.map((s) => (
                                 <tr key={s.id} className="hover:bg-[#172033]/30">
-                                  <td className="py-2.5 px-3 font-mono text-[11px] text-[#00D4FF] whitespace-nowrap">{s.id}</td>
+                                  <td className="py-2.5 px-3 font-mono text-[11px] text-[#00D4FF] whitespace-nowrap">{(s as any).displayId || s.id}</td>
                                   <td className="py-2.5 px-3">
                                     <div className="font-medium text-[#F5F7FF]">{s.title}</div>
                                     <div className="text-[10px] text-[#64748B] truncate max-w-sm">{s.description}</div>
@@ -1738,7 +2071,17 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
                     <div key={varName} className="space-y-1">
                       <label className="text-xs font-mono text-[#F5F7FF] flex items-center justify-between">
                         <span>{varName}</span>
-                        <span className="text-[10px] text-[#FBBF24]">Required</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = { ...envInputs };
+                            delete next[varName];
+                            setEnvInputs(next);
+                          }}
+                          className="text-[10px] text-[#94A3B8] hover:text-[#FB4D6A]"
+                        >
+                          Remove
+                        </button>
                       </label>
                       <input
                         type="text"
@@ -1749,6 +2092,36 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({
                       />
                     </div>
                   ))}
+                </div>
+
+                {/* Add Custom Environment Variable */}
+                <div className="pt-3 border-t border-[#202B40]/60 space-y-2">
+                  <div className="text-[11px] font-semibold text-[#00D4FF]">
+                    + Add Custom Environment Variable
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      placeholder="KEY_NAME"
+                      value={newEnvKey}
+                      onChange={(e) => setNewEnvKey(e.target.value.toUpperCase().replace(/\s+/g, '_'))}
+                      className="w-2/5 bg-[#070A12] border border-[#202B40] rounded px-2.5 py-1.5 text-xs text-[#F5F7FF] font-mono focus:outline-none focus:border-[#00D4FF]/50"
+                    />
+                    <input
+                      type="text"
+                      placeholder="Value..."
+                      value={newEnvValue}
+                      onChange={(e) => setNewEnvValue(e.target.value)}
+                      className="flex-1 bg-[#070A12] border border-[#202B40] rounded px-2.5 py-1.5 text-xs text-[#F5F7FF] font-mono focus:outline-none focus:border-[#00D4FF]/50"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddCustomEnvVar}
+                      className="px-3 py-1.5 rounded bg-[#00D4FF]/15 hover:bg-[#00D4FF]/25 border border-[#00D4FF]/30 text-[#00D4FF] text-xs font-semibold"
+                    >
+                      Add
+                    </button>
+                  </div>
                 </div>
 
                 <div className="flex items-center justify-between pt-3 border-t border-[#202B40]">

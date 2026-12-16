@@ -3,6 +3,7 @@ import stream from 'stream';
 import path from 'path';
 import fs from 'fs';
 import { exec } from 'child_process';
+import { DockerVolumeCache } from './sandbox/dockerVolumeCache.js';
 
 const DOCKER_SOCKET = process.platform === 'win32'
   ? '//./pipe/docker_engine'
@@ -251,6 +252,28 @@ export class DockerService {
       }
       const normalizedPath = resolvedWorkspace.replace(/\\/g, '/');
       effectiveBinds.push(`${normalizedPath}:/app:ro`);
+
+      // Automatically mount native Linux Docker named volumes for Node.js node_modules
+      // (eliminates 40x+ Windows NTFS <-> WSL2 bind-mount import slowdown while keeping container read-only).
+      if (/node/i.test(String(image || ''))) {
+        try {
+          const nodeDirs = DockerVolumeCache.discoverNodeDirs(resolvedWorkspace);
+          for (const nd of nodeDirs) {
+            // Skip pure frontend root if a backend subdirectory holds the server lockfile, or mount both safely
+            const vol = await DockerVolumeCache.ensureVolumeReady({
+              workspaceDir: resolvedWorkspace,
+              relDir: nd.relDir,
+              repoIdentity: path.basename(resolvedWorkspace),
+              image,
+            });
+            const targetInApp = nd.relDir === '.' ? '/app/node_modules' : `/app/${nd.relDir}/node_modules`;
+            effectiveBinds.push(`${vol.volumeName}:${targetInApp}:ro`);
+            console.log(`[DockerService] Mounted native Linux volume ${vol.volumeName} -> ${targetInApp} (${vol.cached ? 'warm cache' : `cold install ${vol.installDurationMs}ms`})`);
+          }
+        } catch (volErr) {
+          console.warn(`[DockerService] Native Linux volume cache skipped: ${volErr.message}`);
+        }
+      }
     }
 
     const hostConfig = {
@@ -402,14 +425,47 @@ export class DockerService {
     exposedPorts = null,
     publishAllPorts = true,
     onRunning = null,
+    onContainerCreated = null,
+    onAbortRegister = null,
   }) {
     let container = null;
     let timeoutTimer = null;
     let timedOut = false;
+    let aborted = false;
+    let abortResolve = null;
     const startTime = Date.now();
+
+    const abortPromise = new Promise((resolve) => {
+      abortResolve = resolve;
+    });
+
+    const triggerAbort = async () => {
+      if (aborted) return;
+      aborted = true;
+      clearTimeout(timeoutTimer);
+      if (container) {
+        await this.cleanupContainer(container).catch(() => {});
+      }
+      abortResolve?.({ cancelled: true, timedOut: false });
+    };
+
+    if (typeof onAbortRegister === 'function') {
+      onAbortRegister(triggerAbort);
+    }
 
     try {
       await this.ensureNetwork();
+      if (aborted) {
+        return {
+          status: 'CANCELLED',
+          exitCode: -1,
+          stdout: '',
+          stderr: 'Execution stopped by user.',
+          executionTimeMs: Date.now() - startTime,
+          timedOut: false,
+          cancelled: true,
+        };
+      }
       container = await this.createContainer({
         image,
         cmd,
@@ -422,6 +478,23 @@ export class DockerService {
         exposedPorts,
         publishAllPorts,
       });
+
+      if (typeof onContainerCreated === 'function') {
+        onContainerCreated(container);
+      }
+
+      if (aborted) {
+        await this.cleanupContainer(container).catch(() => {});
+        return {
+          status: 'CANCELLED',
+          exitCode: -1,
+          stdout: '',
+          stderr: 'Execution stopped by user.',
+          executionTimeMs: Date.now() - startTime,
+          timedOut: false,
+          cancelled: true,
+        };
+      }
 
       await this.startContainer(container);
 
@@ -439,7 +512,7 @@ export class DockerService {
       // Wait for container to exit naturally
       const waitPromise = container.wait().then(async (status) => {
         clearTimeout(timeoutTimer);
-        const logs = await this.getContainerLogs(container);
+        const logs = await this.getContainerLogs(container).catch(() => '');
         return {
           timedOut: false,
           exitCode: status.StatusCode,
@@ -448,7 +521,7 @@ export class DockerService {
         };
       });
 
-      const promises = [waitPromise, timeoutPromise];
+      const promises = [waitPromise, timeoutPromise, abortPromise];
 
       if (typeof onRunning === 'function') {
         const runningPromise = Promise.resolve().then(async () => {
@@ -495,6 +568,19 @@ export class DockerService {
       }
 
       const outcome = await Promise.race(promises);
+
+      if (outcome.cancelled || aborted) {
+        const partialLogs = container ? await this.getContainerLogs(container).catch(() => '') : '';
+        return {
+          status: 'CANCELLED',
+          exitCode: -1,
+          stdout: partialLogs,
+          stderr: 'Execution stopped by user.',
+          executionTimeMs: Date.now() - startTime,
+          timedOut: false,
+          cancelled: true,
+        };
+      }
 
       if (outcome.timedOut || timedOut) {
         const partialLogs = await this.getContainerLogs(container).catch(() => '');

@@ -21,7 +21,26 @@ class AuthService {
   private readonly USER_KEY = 'sss_auth_user';
 
   isAuthenticated(): boolean {
-    return !!localStorage.getItem(this.TOKEN_KEY);
+    const token = localStorage.getItem(this.TOKEN_KEY);
+    if (!token) return false;
+    try {
+      const parts = token.split('.');
+      if (parts.length !== 3) {
+        localStorage.removeItem(this.TOKEN_KEY);
+        localStorage.removeItem(this.USER_KEY);
+        return false;
+      }
+      const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+      const payload = JSON.parse(atob(b64));
+      if (typeof payload.exp === 'number' && Date.now() >= payload.exp * 1000) {
+        localStorage.removeItem(this.TOKEN_KEY);
+        localStorage.removeItem(this.USER_KEY);
+        return false;
+      }
+      return true;
+    } catch {
+      return true;
+    }
   }
 
   getUser(): User | null {

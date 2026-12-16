@@ -48,6 +48,9 @@ export class AgentAnalyzer {
       dependencies: [],
       detectedTools: [],
       detectedEndpoints: [],
+      detectedModels: [],
+      detectedFrontendFeatures: [],
+      detectedBusinessRules: [],
       detectedCapabilities: [],
       structureSummary: await this.analyzeStructure(targetDir),
       // Auxiliary system properties
@@ -330,17 +333,35 @@ export class AgentAnalyzer {
     manifest.environmentVariables = [...new Set([...manifest.environmentVariables, ...envAnalysis.environmentVariables])];
     manifest.missingVariables = envAnalysis.missingVariables;
 
-    // Deduplicate endpoints by method + path
-    const endpointKeys = new Set();
-    const uniqueEndpoints = [];
+    // Deduplicate endpoints by method + path (prefer entries with richer metadata)
+    const endpointMap = new Map();
     for (const ep of manifest.detectedEndpoints) {
-      const key = `${ep.method}:${ep.path}`;
-      if (!endpointKeys.has(key)) {
-        endpointKeys.add(key);
-        uniqueEndpoints.push(ep);
+      const cleanPath = ep.path?.startsWith('/') ? ep.path : `/${ep.path || ''}`;
+      const key = `${ep.method}:${cleanPath}`;
+      const existingEp = endpointMap.get(key);
+      if (!existingEp || ((ep.bodyFields?.length || 0) > (existingEp.bodyFields?.length || 0))) {
+        endpointMap.set(key, { ...ep, path: cleanPath });
       }
     }
-    manifest.detectedEndpoints = uniqueEndpoints;
+    manifest.detectedEndpoints = Array.from(endpointMap.values());
+
+    // Deduplicate detected models by name
+    const modelMap = new Map();
+    for (const m of manifest.detectedModels || []) {
+      const key = (m.name || '').toLowerCase();
+      if (!key) continue;
+      const existingM = modelMap.get(key);
+      if (!existingM) {
+        modelMap.set(key, {
+          name: m.name,
+          fields: [...new Set(m.fields || [])].slice(0, 25),
+          source: m.source || '',
+        });
+      } else {
+        existingM.fields = [...new Set([...existingM.fields, ...(m.fields || [])])].slice(0, 25);
+      }
+    }
+    manifest.detectedModels = Array.from(modelMap.values());
 
     // 8. Infer Capabilities purely from evidence — never fabricate or assume domains
     const KNOWN_AI_FRAMEWORKS = [
@@ -456,22 +477,114 @@ export class AgentAnalyzer {
    * Does NOT execute code.
    */
   static async _inspectSourceFiles(targetDir, files, manifest) {
-    const codeFiles = files.filter(f =>
-      /\.(js|ts|mjs|cjs|py|go|java|rb|sh)$/i.test(f.name) &&
-      !f.name.endsWith('.min.js') &&
-      !f.name.includes('.test.') &&
-      !f.name.includes('.spec.')
-    ).slice(0, 60);
+    const priorityScore = (relPath) => {
+      const lower = relPath.toLowerCase().replace(/\\/g, '/');
+      const isFrontend = /\.(tsx|jsx|vue)$/i.test(lower);
+      // Backend entrypoints, routes, controllers, models, and schemas always come first
+      if (!isFrontend && /(?:^|\/)(?:server|app|main|index)\.(?:js|ts|mjs|cjs|py|go|java|rb)$/i.test(lower)) return 0;
+      if (!isFrontend && /(?:routes?|routers?|controllers?|endpoints?|models?|schemas?|entities|handlers?|services?)/i.test(lower)) return 0;
+      if (/\.(prisma|sql)$/i.test(lower)) return 0;
+      if (!isFrontend && /(?:middleware|api|agent|tool|bot|prompt|db|database|config|utils?)/i.test(lower)) return 1;
+      if (!isFrontend) return 2;
+      // Frontend UI files scanned after backend so they never crowd out API routes
+      if (/(?:pages?|components?|forms?|api|services?)/i.test(lower)) return 3;
+      return 4;
+    };
 
+    const allCodeFiles = files
+      .filter(f =>
+        /\.(js|ts|mjs|cjs|py|go|java|rb|sh|prisma|sql|tsx|jsx|vue)$/i.test(f.name) &&
+        !f.name.endsWith('.min.js') &&
+        !f.name.includes('.test.') &&
+        !f.name.includes('.spec.')
+      )
+      .sort((a, b) => priorityScore(a.relativePath) - priorityScore(b.relativePath));
+
+    // Keep all priority-0/1 backend files unconditionally, plus up to 120 additional files (total cap 250)
+    const coreBackendFiles = allCodeFiles.filter(f => priorityScore(f.relativePath) <= 1);
+    const remainingFiles = allCodeFiles.filter(f => priorityScore(f.relativePath) > 1).slice(0, 120);
+    const codeFiles = [...coreBackendFiles, ...remainingFiles].slice(0, 250);
+
+    const loadedFiles = [];
     for (const f of codeFiles) {
       try {
         const content = fs.readFileSync(f.fullPath, 'utf8');
-        this._extractTools(content, f.name, manifest);
-        this._extractEndpoints(content, manifest);
-        this._extractEnvVars(content, manifest);
-        this._extractExternalServices(content, manifest);
-        this._extractLLMProviders(content, manifest);
+        loadedFiles.push({ ...f, content });
       } catch { /* ignore read error */ }
+    }
+
+    const routePrefixMap = this._buildRoutePrefixMap(loadedFiles);
+
+    for (const f of loadedFiles) {
+      const prefixes = routePrefixMap.get(f.relativePath) || [];
+      if (/\.(prisma|sql)$/i.test(f.name)) {
+        this._extractModels(f.content, f.relativePath, manifest);
+        continue;
+      }
+      if (/\.(tsx|jsx|vue)$/i.test(f.name)) {
+        this._extractFrontendFeatures(f.content, f.relativePath, manifest);
+        this._extractEnvVars(f.content, manifest);
+        continue;
+      }
+      this._extractTools(f.content, f.name, manifest);
+      this._extractEndpoints(f.content, manifest, prefixes, f.relativePath);
+      this._extractModels(f.content, f.relativePath, manifest);
+      this._extractBusinessRules(f.content, f.relativePath, manifest);
+      this._extractEnvVars(f.content, manifest);
+      this._extractExternalServices(f.content, manifest);
+      this._extractLLMProviders(f.content, manifest);
+    }
+  }
+
+  static _extractFrontendFeatures(content, relativePath, manifest) {
+    const formFields = new Set();
+    for (const m of content.matchAll(/\b(?:name|id)\s*=\s*["']([a-zA-Z0-9_.-]{2,40})["']/g)) {
+      if (!['root', 'app', 'main', 'viewport', 'description'].includes(m[1].toLowerCase())) {
+        formFields.add(m[1]);
+      }
+    }
+    for (const m of content.matchAll(/const\s*\[\s*([a-zA-Z][a-zA-Z0-9_]{1,30})\s*,\s*set[A-Z][a-zA-Z0-9_]*\s*\]\s*=\s*useState/g)) {
+      if (!['loading', 'error', 'open', 'isOpen', 'active', 'tab', 'step'].includes(m[1])) {
+        formFields.add(m[1]);
+      }
+    }
+    const apiCalls = new Set();
+    for (const m of content.matchAll(/['"`](\/api\/[a-zA-Z0-9_\/:${}.-]+)['"`]/g)) {
+      apiCalls.add(m[1]);
+    }
+    const validations = [];
+    if (/required\b|isRequired|yup\.|zod\.|pattern=|minLength|maxLength/i.test(content)) {
+      validations.push('form validation / required fields');
+    }
+    if (formFields.size > 0 || apiCalls.size > 0) {
+      manifest.detectedFrontendFeatures.push({
+        file: relativePath,
+        feature: path.basename(relativePath, path.extname(relativePath)),
+        formFields: Array.from(formFields).slice(0, 12),
+        apiCalls: Array.from(apiCalls).slice(0, 10),
+        validations,
+      });
+    }
+  }
+
+  static _extractBusinessRules(content, relativePath, manifest) {
+    if (!/(controller|service|validator|middleware|route)/i.test(relativePath)) return;
+    const errorMsgs = new Set();
+    for (const m of content.matchAll(/res\.status\s*\(\s*(400|401|403|404|409|422)\s*\)\s*\.json\s*\(\s*\{\s*(?:error|message)\s*:\s*['"`]([^'"`]{4,100})['"`]/g)) {
+      errorMsgs.add(`HTTP ${m[1]}: ${m[2]}`);
+    }
+    const checks = new Set();
+    if (/findOne\s*\(|already exists|duplicate/i.test(content)) checks.add('duplicate/conflict enforcement');
+    if (/protect|jwt\.verify|req\.user|role\s*!==|role\s*===/i.test(content)) checks.add('role & token authorization');
+    if (/required|!\w+\s*\|\|/i.test(content)) checks.add('mandatory input validation');
+    if (/status\s*===|transition|state/i.test(content)) checks.add('workflow status check');
+
+    if (errorMsgs.size > 0 || checks.size > 0) {
+      manifest.detectedBusinessRules.push({
+        file: relativePath,
+        checks: Array.from(checks),
+        errorResponses: Array.from(errorMsgs).slice(0, 8),
+      });
     }
   }
 
@@ -513,23 +626,265 @@ export class AgentAnalyzer {
     }
   }
 
-  static _extractEndpoints(content, manifest) {
-    // Python FastAPI / Flask / Django: @app.get('/path'), @router.post('/path')
-    const pyEndpoints = content.matchAll(/@(?:app|router|api)\.(get|post|put|delete|patch)\s*\(\s*['"]([^'"]+)['"]/gi);
-    for (const m of pyEndpoints) {
-      manifest.detectedEndpoints.push({
-        method: m[1].toUpperCase(),
-        path: m[2],
-      });
+  static _resolveImportTarget(fromRelPath, spec, knownPaths) {
+    if (!spec || (!spec.startsWith('.') && !spec.includes('/'))) return null;
+    const fromDir = path.posix.dirname(fromRelPath.replace(/\\/g, '/'));
+    const normalizedSpec = spec.replace(/\\/g, '/').replace(/\.(js|ts|mjs|cjs|py)$/i, '');
+    const joined = spec.startsWith('.')
+      ? path.posix.normalize(path.posix.join(fromDir, normalizedSpec))
+      : normalizedSpec;
+
+    for (const kp of knownPaths) {
+      const kpNoExt = kp.replace(/\.(js|ts|mjs|cjs|py)$/i, '');
+      if (kpNoExt === joined || kpNoExt === `${joined}/index` || kpNoExt === `${joined}/__init__`) {
+        return kp;
+      }
+    }
+    return null;
+  }
+
+  static _buildRoutePrefixMap(loadedFiles) {
+    const prefixMap = new Map();
+    const knownPaths = loadedFiles.map(f => f.relativePath.replace(/\\/g, '/'));
+    const addPrefix = (targetRel, prefix) => {
+      if (!targetRel || !prefix) return;
+      const clean = prefix.startsWith('/') ? prefix : `/${prefix}`;
+      if (!prefixMap.has(targetRel)) prefixMap.set(targetRel, new Set());
+      prefixMap.get(targetRel).add(clean);
+    };
+
+    for (const f of loadedFiles) {
+      const rel = f.relativePath.replace(/\\/g, '/');
+      const varToFile = new Map();
+
+      // JS ES imports: import x from './routes/x.js' or import { a as x } from './routes/x'
+      for (const m of f.content.matchAll(/import\s+(?:\*\s+as\s+)?([a-zA-Z0-9_$]+)\s+from\s+['"]([^'"]+)['"]/g)) {
+        const target = this._resolveImportTarget(rel, m[2], knownPaths);
+        if (target) varToFile.set(m[1], target);
+      }
+      for (const m of f.content.matchAll(/import\s*\{([^}]+)\}\s*from\s+['"]([^'"]+)['"]/g)) {
+        const target = this._resolveImportTarget(rel, m[2], knownPaths);
+        if (target) {
+          for (const part of m[1].split(',')) {
+            const alias = part.trim().split(/\s+as\s+/).pop().trim();
+            if (alias) varToFile.set(alias, target);
+          }
+        }
+      }
+      // JS CommonJS requires: const x = require('./routes/x')
+      for (const m of f.content.matchAll(/(?:const|let|var)\s+(?:\{[^}]+\}|([a-zA-Z0-9_$]+))\s*=\s*require\s*\(\s*['"]([^'"]+)['"]\s*\)/g)) {
+        const target = this._resolveImportTarget(rel, m[2], knownPaths);
+        if (target && m[1]) varToFile.set(m[1], target);
+      }
+      // Python: from pkg.mod import router as x  OR  import pkg.mod as x
+      for (const m of f.content.matchAll(/from\s+([a-zA-Z0-9_.]+)\s+import\s+([a-zA-Z0-9_,\s]+?)(?:\r?\n|$)/g)) {
+        const modPath = m[1].replace(/^\.+/, '').replace(/\./g, '/');
+        const target = knownPaths.find(kp => kp.replace(/\.(py)$/i, '') === modPath || kp.endsWith(`/${modPath}.py`) || kp.endsWith(`/${modPath}/__init__.py`));
+        if (target) {
+          for (const part of m[2].split(',')) {
+            const alias = part.trim().split(/\s+as\s+/).pop().trim();
+            if (alias) varToFile.set(alias, target);
+          }
+        }
+      }
+
+      // Express mounts: app.use('/api/patients', patientRoutes) or app.use('/api/patients', require('./routes/patients'))
+      for (const m of f.content.matchAll(/(?:app|router|server|api)\s*\.\s*use\s*\(\s*['"]([^'"]+)['"]\s*,\s*(?:require\s*\(\s*['"]([^'"]+)['"]\s*\)|([a-zA-Z0-9_$]+))/g)) {
+        const mountPath = m[1];
+        const reqSpec = m[2];
+        const varName = m[3];
+        const target = reqSpec ? this._resolveImportTarget(rel, reqSpec, knownPaths) : varToFile.get(varName);
+        if (target) addPrefix(target, mountPath);
+      }
+
+      // FastAPI include_router(routerVar, prefix='/api/items')
+      for (const m of f.content.matchAll(/(?:app|router|api)\s*\.\s*include_router\s*\(\s*([a-zA-Z0-9_]+)\s*,[^)]*prefix\s*=\s*['"]([^'"]+)['"]/g)) {
+        const target = varToFile.get(m[1]);
+        if (target) addPrefix(target, m[2]);
+      }
     }
 
-    // JS/TS Express / Fastify: app.get('/path'), router.post('/path')
-    const jsEndpoints = content.matchAll(/(?:app|router|server)\.(get|post|put|delete|patch)\s*\(\s*['"]([^'"]+)['"]/gi);
+    const result = new Map();
+    for (const [k, set] of prefixMap.entries()) {
+      result.set(k, Array.from(set));
+    }
+    return result;
+  }
+
+  static _joinRoutePath(prefix, routePath) {
+    const cleanRoute = (routePath || '').trim();
+    if (!prefix || prefix === '/') return cleanRoute.startsWith('/') ? cleanRoute : `/${cleanRoute}`;
+    const normPrefix = prefix.endsWith('/') ? prefix.slice(0, -1) : prefix;
+    const normRoute = cleanRoute.startsWith('/') ? cleanRoute : `/${cleanRoute}`;
+    if (normRoute === normPrefix || normRoute.startsWith(`${normPrefix}/`)) return normRoute;
+    if (normRoute === '/') return normPrefix;
+    return `${normPrefix}${normRoute}`;
+  }
+
+  static _extractBodyFieldHints(slice) {
+    const fields = new Set();
+    for (const m of slice.matchAll(/const\s*\{([^}]{1,160})\}\s*=\s*req\.body/g)) {
+      for (const raw of m[1].split(',')) {
+        const key = raw.split(':')[0].split('=')[0].trim();
+        if (/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(key)) fields.add(key);
+      }
+    }
+    for (const m of slice.matchAll(/req\.body\.([a-zA-Z_][a-zA-Z0-9_]*)/g)) {
+      fields.add(m[1]);
+    }
+    return Array.from(fields).slice(0, 10);
+  }
+
+  static _extractEndpoints(content, manifest, routePrefixes = [], fileRelativePath = '') {
+    // Detect same-file router/blueprint prefix (e.g., APIRouter(prefix="/api/items"))
+    const localPrefixes = [];
+    for (const m of content.matchAll(/(?:APIRouter|Blueprint)\s*\([^)]*(?:prefix|url_prefix)\s*=\s*['"]([^'"]+)['"]/g)) {
+      localPrefixes.push(m[1]);
+    }
+
+    const fileGlobalAuth = /\brouter\.use\s*\(\s*(?:protect|authenticate|verifyToken|requireAuth|authMiddleware)\b/.test(content);
+
+    const pushEndpoint = (method, rawPath, receiver, matchIndex) => {
+      const routeDeclSlice = content.slice(matchIndex, matchIndex + 220);
+      const lineEnd = routeDeclSlice.indexOf('\n');
+      const declLine = lineEnd >= 0 ? routeDeclSlice.slice(0, lineEnd) : routeDeclSlice;
+      const prevSlice = content.slice(Math.max(0, matchIndex - 200), matchIndex);
+      const hasRouteAuth = /\b(protect|authenticate|verifyToken|requireAuth|authMiddleware|adminOnly|hospitalOnly|doctorOnly|patientOnly|Depends\s*\(\s*get_current)/i.test(declLine) ||
+        /@(?:login_required|jwt_required|auth_required)/i.test(prevSlice);
+      const requiresAuth = Boolean(hasRouteAuth || (receiver === 'router' && fileGlobalAuth));
+
+      const hints = this._extractBodyFieldHints(content.slice(matchIndex, matchIndex + 450));
+      const usePrefixes = (receiver === 'router' || receiver === 'api_router') && routePrefixes.length > 0
+        ? routePrefixes
+        : (localPrefixes.length > 0 && receiver === 'router' ? localPrefixes : [null]);
+
+      for (const pfx of usePrefixes) {
+        const fullPrefix = pfx && localPrefixes.length > 0 && pfx !== localPrefixes[0]
+          ? this._joinRoutePath(pfx, localPrefixes[0])
+          : (pfx || (localPrefixes.length > 0 && receiver === 'router' ? localPrefixes[0] : null));
+        const finalPath = fullPrefix ? this._joinRoutePath(fullPrefix, rawPath) : rawPath;
+        manifest.detectedEndpoints.push({
+          method: method.toUpperCase(),
+          path: finalPath,
+          requiresAuth,
+          ...(hints.length > 0 ? { bodyFields: hints } : {}),
+          ...(fileRelativePath ? { source: fileRelativePath } : {}),
+        });
+      }
+    };
+
+    // Python FastAPI / Flask / Django: @app.get('/path'), @router.post('/path')
+    const pyEndpoints = content.matchAll(/@([a-zA-Z0-9_]*router|app|api)\.(get|post|put|delete|patch)\s*\(\s*['"]([^'"]+)['"]/gi);
+    for (const m of pyEndpoints) {
+      const receiver = m[1].toLowerCase().includes('router') ? 'router' : 'app';
+      pushEndpoint(m[2], m[3], receiver, m.index || 0);
+    }
+
+    // JS/TS Express / Fastify: app.get('/path'), router.post('/path'), and chained router.route('/path').get().post()
+    const jsEndpoints = content.matchAll(/([a-zA-Z0-9_]*[Rr]outer|app|server)\.(get|post|put|delete|patch)\s*\(\s*['"]([^'"]+)['"]/g);
     for (const m of jsEndpoints) {
-      manifest.detectedEndpoints.push({
-        method: m[1].toUpperCase(),
-        path: m[2],
-      });
+      const receiver = m[1].toLowerCase().includes('router') ? 'router' : 'app';
+      pushEndpoint(m[2], m[3], receiver, m.index || 0);
+    }
+
+    const chainedRoutes = content.matchAll(/([a-zA-Z0-9_]*[Rr]outer|app|server)\.route\s*\(\s*['"]([^'"]+)['"]\s*\)\s*([^\n;]{0,200})/g);
+    for (const m of chainedRoutes) {
+      const receiver = m[1].toLowerCase().includes('router') ? 'router' : 'app';
+      const subMethods = m[3].matchAll(/\.(get|post|put|delete|patch)\s*\(/gi);
+      for (const sm of subMethods) {
+        pushEndpoint(sm[1], m[2], receiver, m.index || 0);
+      }
+    }
+  }
+
+  static _extractBraceBlock(str, openIndex) {
+    if (openIndex < 0 || str[openIndex] !== '{') return null;
+    let depth = 0;
+    for (let i = openIndex; i < str.length; i++) {
+      if (str[i] === '{') depth++;
+      else if (str[i] === '}') {
+        depth--;
+        if (depth === 0) return str.slice(openIndex + 1, i);
+      }
+    }
+    return null;
+  }
+
+  static _extractModels(content, relativePath, manifest) {
+    // 1. Mongoose schemas + model names (balanced-brace extraction for nested field options)
+    const schemaFieldsByVar = new Map();
+    for (const m of content.matchAll(/(?:const|let|var)\s+([a-zA-Z0-9_$]+)\s*=\s*new\s+(?:mongoose\.)?Schema\s*\(\s*\{/g)) {
+      const varName = m[1];
+      const openIdx = (m.index || 0) + m[0].length - 1;
+      const body = this._extractBraceBlock(content, openIdx) || '';
+      // Extract only top-level field keys (at brace depth 0 inside the schema body)
+      const fields = [];
+      let depth = 0;
+      for (const line of body.split('\n')) {
+        if (depth === 0) {
+          const fm = line.match(/^\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*:/);
+          if (fm && !['type', 'required', 'default', 'unique', 'enum', 'ref', 'trim', 'timestamps', 'min', 'max'].includes(fm[1])) {
+            fields.push(fm[1]);
+          }
+        }
+        for (const ch of line) {
+          if (ch === '{') depth++;
+          else if (ch === '}') depth = Math.max(0, depth - 1);
+        }
+      }
+      schemaFieldsByVar.set(varName, fields);
+    }
+    let matchedMongooseModel = false;
+    for (const m of content.matchAll(/mongoose\.model\s*(?:<[^>]+>)?\s*\(\s*['"]([a-zA-Z0-9_-]+)['"]\s*,\s*([a-zA-Z0-9_$]+|new\s+(?:mongoose\.)?Schema\b)/g)) {
+      matchedMongooseModel = true;
+      const modelName = m[1];
+      const schemaRef = m[2];
+      const fields = schemaFieldsByVar.get(schemaRef) || [];
+      manifest.detectedModels.push({ name: modelName, fields, source: relativePath });
+    }
+    if (!matchedMongooseModel && schemaFieldsByVar.size > 0) {
+      for (const [varName, fields] of schemaFieldsByVar.entries()) {
+        const inferredName = varName.replace(/Schema$/i, '') || path.basename(relativePath, path.extname(relativePath));
+        if (fields.length > 0) {
+          manifest.detectedModels.push({ name: inferredName, fields, source: relativePath });
+        }
+      }
+    }
+
+    // 2. Prisma models
+    if (relativePath.endsWith('.prisma')) {
+      for (const m of content.matchAll(/model\s+([a-zA-Z0-9_]+)\s*\{([\s\S]{1,2000}?)\}/g)) {
+        const fields = [];
+        for (const fm of m[2].matchAll(/^\s*([a-zA-Z_][a-zA-Z0-9_]*)\s+[A-Za-z]/gm)) {
+          fields.push(fm[1]);
+        }
+        manifest.detectedModels.push({ name: m[1], fields, source: relativePath });
+      }
+    }
+
+    // 3. SQL CREATE TABLE
+    for (const m of content.matchAll(/CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[`"']?([a-zA-Z_][a-zA-Z0-9_]*)[`"']?\s*\(([\s\S]{1,2000}?)\)\s*;/gi)) {
+      const fields = [];
+      for (const line of m[2].split('\n')) {
+        const col = line.trim().match(/^[`"']?([a-zA-Z_][a-zA-Z0-9_]*)[`"']?\s+(?:INT|INTEGER|BIGINT|SERIAL|VARCHAR|TEXT|CHAR|BOOLEAN|BOOL|FLOAT|DOUBLE|DECIMAL|NUMERIC|DATE|DATETIME|TIMESTAMP|JSON|UUID)/i);
+        if (col && !['PRIMARY', 'FOREIGN', 'CONSTRAINT', 'UNIQUE', 'INDEX', 'KEY', 'CHECK'].includes(col[1].toUpperCase())) {
+          fields.push(col[1]);
+        }
+      }
+      manifest.detectedModels.push({ name: m[1], fields, source: relativePath });
+    }
+
+    // 4. Python Pydantic / SQLAlchemy classes
+    for (const m of content.matchAll(/class\s+([A-Z][a-zA-Z0-9_]*)\s*\(\s*(?:BaseModel|db\.Model|Model|Base|SQLModel)\s*\)\s*:([\s\S]{1,1500}?)(?=\nclass\s|\ndef\s|\n@|$)/g)) {
+      const fields = [];
+      for (const fm of m[2].matchAll(/^\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*(?::|=)/gm)) {
+        if (!fm[1].startsWith('_') && fm[1] !== 'tablename' && fm[1] !== 'Config') {
+          fields.push(fm[1]);
+        }
+      }
+      if (fields.length > 0) {
+        manifest.detectedModels.push({ name: m[1], fields, source: relativePath });
+      }
     }
   }
 

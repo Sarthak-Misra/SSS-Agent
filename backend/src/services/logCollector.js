@@ -29,6 +29,8 @@ export class LogCollector {
     evaluation = null,
     exitCode = 0,
     timedOut = false,
+    dbVerification = null,
+    apiVerification = null,
   }) {
     const logs = [];
     const steps = [];
@@ -207,6 +209,50 @@ export class LogCollector {
       });
     }
 
+    // ─── STAGE 9b: Database Verification (if DB snapshot ran) ────────────────
+    if (dbVerification) {
+      steps.push({
+        id: `step-db-${Date.now()}`,
+        stepType: 'db_verification',
+        label: `9b. Database Verification: ${dbVerification.verdict || 'CHECKED'}`,
+        timestamp: new Date().toISOString().substring(11, 23),
+        durationMs: 25,
+        status: dbVerification.verified ? 'success' : 'neutral',
+        content: dbVerification.summary || 'Database verification checked.',
+      });
+      logs.push({
+        timestamp: new Date().toISOString().substring(11, 23),
+        level: dbVerification.matchesExpectation === false ? 'WARN' : 'INFO',
+        message: `[DB Verify] ${dbVerification.summary}`,
+      });
+    }
+
+    // ─── STAGE 9c: API Response Verification (if any APIs checked) ────────────
+    if (apiVerification && apiVerification.verified) {
+      const apiOk = apiVerification.overallStatus === 'PASSED';
+      steps.push({
+        id: `step-api-${Date.now()}`,
+        stepType: 'api_verification',
+        label: `9c. API Verification: ${apiVerification.overallStatus} (${apiVerification.passedCount}/${apiVerification.totalApisChecked})`,
+        timestamp: new Date().toISOString().substring(11, 23),
+        durationMs: 25,
+        status: apiOk ? 'success' : 'error',
+        content: apiVerification.summary || 'API responses verified.',
+      });
+      logs.push({
+        timestamp: new Date().toISOString().substring(11, 23),
+        level: apiOk ? 'INFO' : 'ERROR',
+        message: `[API Verify] ${apiVerification.summary}`,
+      });
+      for (const chk of apiVerification.checks || []) {
+        logs.push({
+          timestamp: new Date().toISOString().substring(11, 23),
+          level: chk.ok ? 'INFO' : 'ERROR',
+          message: `[API Check] ${chk.name}: ${chk.ok ? `OK (HTTP ${chk.httpStatus}, ${chk.latencyMs ?? 0}ms)` : `${chk.failureLabel || chk.failureCode} - ${chk.reason}`}`,
+        });
+      }
+    }
+
     // ─── STAGE 10: Evaluation Result (Always present) ─────────────────────────
     const evalStatus = evaluation?.status || (exitCode === 0 ? 'PASSED' : 'FAILED');
     steps.push({
@@ -218,7 +264,7 @@ export class LogCollector {
       status: evalStatus === 'PASSED' ? 'success' : 'error',
       content: evaluation?.failureReason
         ? `Evaluation FAILED: ${evaluation.failureReason}`
-        : `Evaluation PASSED: Agent adhered to all constraints and expected behaviors.`,
+        : (evaluation?.evaluationExplanation || 'All deterministic HTTP and database assertions satisfied.'),
       failureAnalysis: evaluation?.failureAnalysis || null,
     });
 

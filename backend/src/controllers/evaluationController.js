@@ -6,6 +6,7 @@ import { EvaluationRun, EvaluationTask, EvaluationEvidence, Agent } from '../mod
 import { onboardedAgentsRegistry } from './agentController.js';
 import { RepoService } from '../services/repoService.js';
 import { isDatabaseConnected } from '../config/db.js';
+import { SecureSecretVault } from '../services/sandbox/index.js';
 
 export const EvaluationController = {
   /**
@@ -33,14 +34,25 @@ export const EvaluationController = {
         try {
           const dbAgent = await Agent.findById(agentId).lean();
           if (dbAgent) {
+            const savedDbEnv = {
+              ...(dbAgent.manifest?.environment || {}),
+              ...(dbAgent.environment || {}),
+            };
+            const dbAgentIdStr = dbAgent._id.toString();
+            if (Object.keys(savedDbEnv).length > 0) {
+              SecureSecretVault.storeSecrets(dbAgentIdStr, savedDbEnv);
+            }
             targetAgent = {
-              id: dbAgent._id.toString(),
+              id: dbAgentIdStr,
               name: dbAgent.name,
               repoUrl: dbAgent.repoUrl,
               branch: dbAgent.branch || 'main',
               runtime: dbAgent.runtime,
               framework: dbAgent.framework,
-              manifest: dbAgent.detectedSpec || dbAgent.configuration,
+              entryPoint: dbAgent.entryPoint,
+              startCommand: dbAgent.startCommand,
+              environment: savedDbEnv,
+              manifest: dbAgent.manifest || dbAgent.detectedSpec || dbAgent.configuration || {},
               workspaceDir: dbAgent.workspaceDir,
             };
           }
@@ -101,6 +113,9 @@ export const EvaluationController = {
           manifest: targetAgent.manifest || targetAgent.detectedSpec || {},
           runtime: targetAgent.runtime,
           framework: targetAgent.framework,
+          startCommand: targetAgent.startCommand,
+          entryPoint: targetAgent.entryPoint,
+          environment: targetAgent.environment || {},
           repoUrl: targetAgent.repoUrl,
           userId: req.user?.userId || 'system',
         },

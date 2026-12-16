@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   CheckCircle2,
   XCircle,
@@ -7,10 +7,21 @@ import {
   GitFork,
   ShieldCheck,
   ArrowRight,
+  Trash2,
+  Database,
+  AlertTriangle,
+  Loader2,
+  ChevronDown,
+  ChevronUp,
+  RotateCcw,
 } from 'lucide-react';
 import { MetricCard } from '../common/MetricCard';
 import { StatusBadge } from '../common/Badge';
 import { EmptyState } from '../common/EmptyState';
+import { Modal } from '../common/Modal';
+import { FailedTestCasesSection } from '../dashboard/FailedTestCasesSection';
+import { CustomTestCasesSection } from '../dashboard/CustomTestCasesSection';
+import { ExternalServicesPanel } from '../dashboard/ExternalServicesPanel';
 import { apiFetch } from '../../api/client';
 import { NavPage } from '../layout/Sidebar';
 
@@ -18,6 +29,53 @@ interface OverviewPageProps {
   onNavigate: (page: NavPage) => void;
   onSelectRun: (runId: string) => void;
   onSelectProject?: (projectId: string) => void;
+  selectedAgentId?: string;
+}
+
+interface TrackedChangeItem {
+  changeId: string;
+  executionId: string;
+  scenarioId?: string;
+  tableName: string;
+  primaryKeyField: string;
+  recordId: string;
+  operationType: 'INSERT' | 'UPDATE' | 'DELETE';
+  dbType: string;
+  dbName: string;
+  ownershipVerified: boolean;
+  rollbackStatus: string;
+  rollbackDetails?: string;
+  createdAt: string;
+}
+
+interface DatabaseAuditSummary {
+  agentId: string;
+  repositoryId: string;
+  repoName: string;
+  databaseSummary: { databaseId: string; dbType: string; dbLabel: string; dbName: string } | null;
+  eligibleCount: number;
+  totalTracked: number;
+  breakdown: { INSERT: number; UPDATE: number; DELETE: number };
+  rolledBackCount: number;
+  conflictCount: number;
+  unverifiedCount: number;
+  changes: TrackedChangeItem[];
+}
+
+interface RollbackResultSummary {
+  success: boolean;
+  error?: string;
+  summary: {
+    deletedCount: number;
+    restoredCount: number;
+    skippedCount: number;
+    conflictCount: number;
+    failedCount: number;
+    totalProcessed: number;
+    transactionCommitted: boolean;
+  };
+  conflicts?: Array<{ changeId: string; tableName: string; recordId: string; operationType: string; reason: string }>;
+  message?: string;
 }
 
 interface DashboardStats {
@@ -42,7 +100,12 @@ interface ConnectedRepo {
   crux?: any;
 }
 
-export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate, onSelectRun: _onSelectRun, onSelectProject }) => {
+export const OverviewPage: React.FC<OverviewPageProps> = ({
+  onNavigate,
+  onSelectRun,
+  onSelectProject,
+  selectedAgentId,
+}) => {
   const [_stats, setStats] = useState<DashboardStats>({
     totalAgents: 0,
     totalTestRuns: 0,
@@ -62,6 +125,88 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate, onSelect
 
   const [connectedRepos, setConnectedRepos] = useState<ConnectedRepo[]>([]);
   const [loading, setLoading] = useState(true);
+  const [activeRepoId, setActiveRepoId] = useState<string>(selectedAgentId || '');
+  const [auditSummary, setAuditSummary] = useState<DatabaseAuditSummary | null>(null);
+  const [loadingChanges, setLoadingChanges] = useState(false);
+  const [isConfirmModalOpen, setIsConfirmModalOpen] = useState(false);
+  const [isRollingBack, setIsRollingBack] = useState(false);
+  const [rollbackResult, setRollbackResult] = useState<RollbackResultSummary | null>(null);
+  const [rollbackError, setRollbackError] = useState<string | null>(null);
+  const [showTrackedList, setShowTrackedList] = useState(false);
+
+  useEffect(() => {
+    if (selectedAgentId) {
+      setActiveRepoId(selectedAgentId);
+      setRollbackResult(null);
+      setRollbackError(null);
+    }
+  }, [selectedAgentId]);
+
+  const activeRepo =
+    connectedRepos.find(
+      (r) =>
+        r.id === activeRepoId ||
+        r.name === activeRepoId ||
+        r.fullName === activeRepoId ||
+        r.id === selectedAgentId
+    ) ||
+    connectedRepos[0] ||
+    null;
+
+  const fetchDatabaseChanges = useCallback(async (repoId: string) => {
+    if (!repoId) {
+      setAuditSummary(null);
+      return;
+    }
+    setLoadingChanges(true);
+    try {
+      const res = await apiFetch(`/api/agents/${encodeURIComponent(repoId)}/database-changes`);
+      if (res.ok) {
+        const data = await res.json();
+        setAuditSummary(data);
+      } else {
+        setAuditSummary(null);
+      }
+    } catch (err) {
+      console.warn('[OverviewPage] Failed to load DB audit summary:', err);
+      setAuditSummary(null);
+    } finally {
+      setLoadingChanges(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeRepo?.id) {
+      fetchDatabaseChanges(activeRepo.id);
+    }
+  }, [activeRepo?.id, fetchDatabaseChanges]);
+
+  const handleConfirmDeleteAgentChanges = async () => {
+    if (!activeRepo?.id || isRollingBack) return;
+    setIsRollingBack(true);
+    setRollbackError(null);
+    try {
+      const res = await apiFetch(`/api/agents/${encodeURIComponent(activeRepo.id)}/rollback-changes`, {
+        method: 'POST',
+      });
+      const data: RollbackResultSummary & { trackedState?: DatabaseAuditSummary } = await res.json();
+      setRollbackResult(data);
+      if (!res.ok || !data.success) {
+        setRollbackError(data.error || 'Failed to complete database rollback cleanly. Database transaction was rolled back.');
+      }
+      if (data.trackedState) {
+        setAuditSummary(data.trackedState);
+      } else {
+        await fetchDatabaseChanges(activeRepo.id);
+      }
+      setIsConfirmModalOpen(false);
+    } catch (err: any) {
+      setRollbackError(err?.message || 'Unexpected error while reverting agent database changes.');
+      setIsConfirmModalOpen(false);
+    } finally {
+      setIsRollingBack(false);
+    }
+  };
 
   useEffect(() => {
     let mounted = true;
@@ -276,6 +421,317 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate, onSelect
           </div>
         )}
       </div>
+
+      {/* Connected Repository Database Safety & Rollback */}
+      {connectedRepos.length > 0 && (
+        <div className="rounded-xl border border-[#202B40] bg-[#0C111C] p-5 space-y-4 shadow-sm">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <div className="h-9 w-9 rounded-lg bg-[rgba(239,68,68,0.12)] border border-[rgba(239,68,68,0.28)] flex items-center justify-center text-[#F87171] flex-shrink-0 mt-0.5">
+                <Database className="h-4 w-4" />
+              </div>
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-sm font-semibold text-[#F5F7FF]">SSS Agent Database Changes</h2>
+                  {auditSummary?.databaseSummary && (
+                    <span className="px-2 py-0.5 rounded bg-[#111827] border border-[#202B40] text-[10px] font-mono text-[#00D4FF]">
+                      {auditSummary.databaseSummary.dbLabel}
+                      {auditSummary.databaseSummary.dbName ? ` • ${auditSummary.databaseSummary.dbName}` : ''}
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-[#94A3B8]">
+                  Only database INSERT, UPDATE, and DELETE operations verified as created by the SSS Agent in the selected repository are tracked and eligible for safe rollback.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <select
+                aria-label="Select connected repository for agent database cleanup"
+                value={activeRepo?.id || ''}
+                onChange={(e) => {
+                  const newId = e.target.value;
+                  setActiveRepoId(newId);
+                  setRollbackResult(null);
+                  setRollbackError(null);
+                  if (onSelectProject && newId) {
+                    onSelectProject(newId);
+                  }
+                }}
+                className="h-9 rounded-lg border border-[#202B40] bg-[#111827] px-3 text-xs text-[#F5F7FF] focus:outline-none focus:border-[#00D4FF]"
+              >
+                {connectedRepos.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.fullName}
+                  </option>
+                ))}
+              </select>
+
+              <button
+                type="button"
+                onClick={() => activeRepo?.id && fetchDatabaseChanges(activeRepo.id)}
+                disabled={loadingChanges || isRollingBack}
+                className="h-9 px-3 rounded-lg border border-[#202B40] bg-[#111827] hover:bg-[#172033] text-xs font-medium text-[#94A3B8] hover:text-[#F5F7FF] inline-flex items-center gap-1.5 transition-colors disabled:opacity-50"
+                title="Refresh tracked changes"
+              >
+                <RotateCcw className={`h-3.5 w-3.5 ${loadingChanges ? 'animate-spin' : ''}`} />
+                <span>Refresh</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setIsConfirmModalOpen(true)}
+                disabled={loadingChanges || isRollingBack || !activeRepo || (auditSummary?.eligibleCount ?? 0) === 0}
+                className="h-9 px-3.5 rounded-lg bg-red-600 hover:bg-red-500 active:bg-red-700 disabled:bg-red-900/40 disabled:text-red-300/50 disabled:border-red-900/40 disabled:cursor-not-allowed text-white text-xs font-semibold border border-red-500/60 shadow-sm inline-flex items-center gap-2 transition-colors"
+              >
+                {isRollingBack ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <span>Reverting Changes...</span>
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>Delete Agent Changes</span>
+                    {typeof auditSummary?.eligibleCount === 'number' && auditSummary.eligibleCount > 0 && (
+                      <span className="px-1.5 py-0.5 rounded bg-black/25 text-[10px] font-mono">
+                        {auditSummary.eligibleCount}
+                      </span>
+                    )}
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+
+          {/* Tracked Changes Metrics Strip */}
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+            <div className="rounded-lg border border-[#202B40] bg-[#070A12] px-3 py-2">
+              <div className="text-[10px] uppercase tracking-wider text-[#64748B]">Eligible Changes</div>
+              <div className="text-base font-bold text-[#F5F7FF] mt-0.5">
+                {loadingChanges ? '...' : (auditSummary?.eligibleCount ?? 0)}
+              </div>
+            </div>
+            <div className="rounded-lg border border-[#202B40] bg-[#070A12] px-3 py-2">
+              <div className="text-[10px] uppercase tracking-wider text-[#64748B]">Inserts</div>
+              <div className="text-base font-bold text-[#34D399] mt-0.5">
+                {loadingChanges ? '...' : (auditSummary?.breakdown?.INSERT ?? 0)}
+              </div>
+            </div>
+            <div className="rounded-lg border border-[#202B40] bg-[#070A12] px-3 py-2">
+              <div className="text-[10px] uppercase tracking-wider text-[#64748B]">Updates</div>
+              <div className="text-base font-bold text-[#FBBF24] mt-0.5">
+                {loadingChanges ? '...' : (auditSummary?.breakdown?.UPDATE ?? 0)}
+              </div>
+            </div>
+            <div className="rounded-lg border border-[#202B40] bg-[#070A12] px-3 py-2">
+              <div className="text-[10px] uppercase tracking-wider text-[#64748B]">Deletes</div>
+              <div className="text-base font-bold text-[#FB4D6A] mt-0.5">
+                {loadingChanges ? '...' : (auditSummary?.breakdown?.DELETE ?? 0)}
+              </div>
+            </div>
+            <div className="rounded-lg border border-[#202B40] bg-[#070A12] px-3 py-2">
+              <div className="text-[10px] uppercase tracking-wider text-[#64748B]">Previously Reverted</div>
+              <div className="text-base font-bold text-[#94A3B8] mt-0.5">
+                {loadingChanges ? '...' : (auditSummary?.rolledBackCount ?? 0)}
+              </div>
+            </div>
+          </div>
+
+          {/* Rollback Error Alert */}
+          {rollbackError && (
+            <div className="rounded-lg border border-red-500/40 bg-red-950/30 px-4 py-3 text-xs text-red-200 flex items-start gap-2.5">
+              <AlertTriangle className="h-4 w-4 text-red-400 flex-shrink-0 mt-0.5" />
+              <div>
+                <div className="font-semibold">Rollback Transaction Aborted</div>
+                <p className="mt-0.5 text-red-300/90">{rollbackError}</p>
+              </div>
+            </div>
+          )}
+
+          {/* Post-Rollback Summary Card */}
+          {rollbackResult && rollbackResult.success && (
+            <div className="rounded-lg border border-[#202B40] bg-[#111827] p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-[#F5F7FF]">
+                  <CheckCircle2 className="h-4 w-4 text-[#34D399]" />
+                  <span>Agent Database Cleanup Summary ({activeRepo?.fullName})</span>
+                </div>
+                <span className="text-[10px] font-mono text-[#64748B]">
+                  {rollbackResult.summary.transactionCommitted ? 'ACID Transaction Committed' : 'Aborted'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                <div className="rounded border border-[#202B40] bg-[#070A12] px-3 py-2">
+                  <span className="text-[#94A3B8]">Deleted Records:</span>{' '}
+                  <strong className="text-[#34D399] font-mono">{rollbackResult.summary.deletedCount}</strong>
+                </div>
+                <div className="rounded border border-[#202B40] bg-[#070A12] px-3 py-2">
+                  <span className="text-[#94A3B8]">Restored Records:</span>{' '}
+                  <strong className="text-[#00D4FF] font-mono">{rollbackResult.summary.restoredCount}</strong>
+                </div>
+                <div className="rounded border border-[#202B40] bg-[#070A12] px-3 py-2">
+                  <span className="text-[#94A3B8]">Skipped Records:</span>{' '}
+                  <strong className="text-[#94A3B8] font-mono">{rollbackResult.summary.skippedCount}</strong>
+                </div>
+                <div className="rounded border border-[#202B40] bg-[#070A12] px-3 py-2">
+                  <span className="text-[#94A3B8]">Conflicts Preserved:</span>{' '}
+                  <strong className="text-[#FBBF24] font-mono">{rollbackResult.summary.conflictCount}</strong>
+                </div>
+              </div>
+
+              {rollbackResult.conflicts && rollbackResult.conflicts.length > 0 && (
+                <div className="rounded border border-amber-500/30 bg-amber-950/20 p-3 space-y-1.5">
+                  <div className="text-[11px] font-semibold text-amber-300 flex items-center gap-1.5">
+                    <AlertTriangle className="h-3.5 w-3.5" />
+                    <span>Conflicts Detected &amp; External Data Preserved</span>
+                  </div>
+                  <ul className="space-y-1 text-[11px] text-amber-200/90">
+                    {rollbackResult.conflicts.map((cf) => (
+                      <li key={cf.changeId} className="font-mono">
+                        [{cf.tableName}#{cf.recordId}] ({cf.operationType}): {cf.reason}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Expandable Tracked Audit Log Preview */}
+          {(auditSummary?.totalTracked ?? 0) > 0 && (
+            <div>
+              <button
+                type="button"
+                onClick={() => setShowTrackedList((prev) => !prev)}
+                className="text-[11px] font-medium text-[#00D4FF] hover:text-[#38BDF8] inline-flex items-center gap-1 transition-colors"
+              >
+                {showTrackedList ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                <span>
+                  {showTrackedList ? 'Hide' : 'Inspect'} tracked database audit log ({auditSummary?.totalTracked} total)
+                </span>
+              </button>
+
+              {showTrackedList && auditSummary?.changes && (
+                <div className="mt-2.5 max-h-56 overflow-y-auto rounded-lg border border-[#202B40] bg-[#070A12]">
+                  <table className="w-full text-left text-[11px]">
+                    <thead className="bg-[#111827] text-[#94A3B8] uppercase sticky top-0 border-b border-[#202B40]">
+                      <tr>
+                        <th className="py-2 px-3">Table / Collection</th>
+                        <th className="py-2 px-3">Record ID</th>
+                        <th className="py-2 px-3">Operation</th>
+                        <th className="py-2 px-3">Session ID</th>
+                        <th className="py-2 px-3">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#202B40]/60 text-slate-300">
+                      {auditSummary.changes.map((ch) => (
+                        <tr key={ch.changeId}>
+                          <td className="py-2 px-3 font-mono text-[#F5F7FF]">{ch.tableName}</td>
+                          <td className="py-2 px-3 font-mono text-[#94A3B8] truncate max-w-[140px]">{ch.recordId}</td>
+                          <td className="py-2 px-3 font-mono font-semibold">{ch.operationType}</td>
+                          <td className="py-2 px-3 font-mono text-[#64748B] truncate max-w-[130px]">{ch.executionId}</td>
+                          <td className="py-2 px-3">
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
+                                ch.rollbackStatus === 'ACTIVE'
+                                  ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                                  : ch.rollbackStatus === 'CONFLICT_SKIPPED'
+                                  ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                                  : 'bg-slate-700/40 text-slate-400 border border-slate-600/40'
+                              }`}
+                            >
+                              {ch.rollbackStatus}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Confirmation Modal */}
+      <Modal
+        isOpen={isConfirmModalOpen}
+        onClose={() => !isRollingBack && setIsConfirmModalOpen(false)}
+        title={
+          <span className="flex items-center gap-2 text-red-400">
+            <AlertTriangle className="h-5 w-5" />
+            <span>Confirm Delete Agent Changes</span>
+          </span>
+        }
+        subtitle={`Target Repository: ${activeRepo?.fullName || 'Selected Repository'}`}
+        maxWidth="lg"
+        footer={
+          <>
+            <button
+              type="button"
+              disabled={isRollingBack}
+              onClick={() => setIsConfirmModalOpen(false)}
+              className="px-4 py-2 rounded-lg border border-[#202B40] bg-[#111827] hover:bg-[#172033] text-xs font-medium text-[#94A3B8] hover:text-[#F5F7FF] transition-colors disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={isRollingBack}
+              onClick={handleConfirmDeleteAgentChanges}
+              className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-xs font-semibold text-white inline-flex items-center gap-2 transition-colors disabled:opacity-60"
+            >
+              {isRollingBack ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <span>Reverting Changes...</span>
+                </>
+              ) : (
+                <>
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>Delete Agent Changes</span>
+                </>
+              )}
+            </button>
+          </>
+        }
+      >
+        <p className="text-sm text-[#F5F7FF] leading-relaxed">
+          Are you sure you want to remove all changes made by the SSS Agent in this connected repository? Original database data will remain unaffected.
+        </p>
+        <div className="rounded-lg border border-[#202B40] bg-[#070A12] p-3 text-xs text-[#94A3B8] space-y-1">
+          <div>
+            Tracked eligible operations:{' '}
+            <strong className="text-[#F5F7FF]">{auditSummary?.eligibleCount ?? 0}</strong>{' '}
+            ({auditSummary?.breakdown?.INSERT ?? 0} insert(s), {auditSummary?.breakdown?.UPDATE ?? 0} update(s),{' '}
+            {auditSummary?.breakdown?.DELETE ?? 0} delete(s))
+          </div>
+          <div>
+            Records modified externally by users or other services after agent execution will be preserved automatically and reported as conflicts.
+          </div>
+        </div>
+      </Modal>
+
+      {/* External Service Connectivity Panel */}
+      <ExternalServicesPanel selectedAgentId={activeRepo?.id || selectedAgentId} />
+
+      {/* Custom Test Cases & Hybrid Testing */}
+      <CustomTestCasesSection
+        selectedAgentId={activeRepo?.id || selectedAgentId}
+        selectedRepositoryId={auditSummary?.repositoryId}
+        onLaunchRun={onSelectRun}
+        onNavigate={onNavigate}
+      />
+
+      {/* Failed Test Cases & Re-testing History */}
+      <FailedTestCasesSection
+        selectedAgentId={activeRepo?.id || selectedAgentId}
+        selectedRepositoryId={auditSummary?.repositoryId}
+      />
 
       {/* Downstream Evaluation Engine */}
       <div className="rounded-xl border border-[#202B40] bg-[#0C111C] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm">

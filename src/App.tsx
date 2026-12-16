@@ -162,6 +162,7 @@ export function App() {
                 onNavigate={setCurrentPage}
                 onSelectRun={handleSelectRun}
                 onSelectProject={handleSelectAgent}
+                selectedAgentId={selectedAgentId}
               />
             )}
 
@@ -169,6 +170,7 @@ export function App() {
               <GitHubReposPage
                 onNavigate={setCurrentPage}
                 onSelectProject={handleSelectAgent}
+                onSelectRun={handleSelectRun}
               />
             )}
 
@@ -224,6 +226,7 @@ export function App() {
                 onNavigate={setCurrentPage}
                 selectedAgentId={selectedAgentId}
                 onSelectAgent={handleSelectAgent}
+                onSelectRun={handleSelectRun}
               />
             )}
 

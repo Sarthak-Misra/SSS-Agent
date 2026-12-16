@@ -15,8 +15,12 @@ import { TestResult } from '../models/testResult.js';
 import { onboardedAgentsRegistry } from '../controllers/agentController.js';
 import { defaultExecutionEvents } from './executionEvents.js';
 import { RepoService } from './repoService.js';
-import { SecureSecretVault, RuntimeEntryPointResolver } from './sandbox/index.js';
+import { SecureSecretVault, RuntimeEntryPointResolver, DatabaseStateVerifier, DatabaseRollbackService, ApiVerificationService, DatabaseSafetyGuard, ScenarioReadinessGate } from './sandbox/index.js';
+import { DeterministicTestCompiler } from './sandbox/deterministicTestCompiler.js';
+import { DeterministicAssertionEngine } from './sandbox/deterministicAssertionEngine.js';
 import { defaultGeminiService } from './geminiService.js';
+import { ScenarioRelevanceValidator } from './scenarioRelevanceValidator.js';
+import { executeCustomScriptInSandbox } from '../utils/customScriptSandbox.js';
 
 const preparedWorkspaces = new Set();
 
@@ -63,6 +67,88 @@ export class ScenarioRunner {
     this.defaultTimeoutMs = parseInt(process.env.SANDBOX_TIMEOUT_MS, 10) || 60000;
     const maxConcurrency = parseInt(process.env.MAX_CONCURRENT_SANDBOXES, 10) || 3;
     this.queue = new AsyncQueue(maxConcurrency);
+    this.activeRuns = new Map(); // testRunId -> Set<adapter>
+    this.abortedRuns = new Set();
+  }
+
+  _registerAdapter(testRunId, adapter) {
+    if (!testRunId || !adapter) return;
+    if (!this.activeRuns.has(testRunId)) {
+      this.activeRuns.set(testRunId, new Set());
+    }
+    this.activeRuns.get(testRunId).add(adapter);
+  }
+
+  _unregisterAdapter(testRunId, adapter) {
+    if (!testRunId || !adapter) return;
+    const set = this.activeRuns.get(testRunId);
+    if (set) {
+      set.delete(adapter);
+      if (set.size === 0) {
+        this.activeRuns.delete(testRunId);
+      }
+    }
+  }
+
+  clearAbort(testRunId) {
+    if (testRunId) {
+      this.abortedRuns.delete(testRunId);
+    }
+  }
+
+  async abortRun(testRunId) {
+    if (!testRunId) return;
+    this.abortedRuns.add(testRunId);
+    const adapters = this.activeRuns.get(testRunId);
+    if (adapters && adapters.size > 0) {
+      const stopPromises = Array.from(adapters).map(ad => ad.stop?.().catch(() => {}));
+      await Promise.all(stopPromises);
+      this.activeRuns.delete(testRunId);
+    }
+  }
+
+  _buildCancelledResult({ testRunId, scenarioId, scenarioTitle, scenario, startTime, isGitHubAgent, agent, agentWorkspaceId }) {
+    return new TestResult({
+      testRunId,
+      scenarioId,
+      scenarioTitle,
+      category: scenario?.category || 'normal',
+      status: 'CANCELLED',
+      agentExecuted: false,
+      agentSource: isGitHubAgent ? 'GitHub' : 'Repository',
+      repository: agent?.repoUrl || null,
+      branch: agent?.branch || 'main',
+      agentWorkspace: agentWorkspaceId || 'workspace-agent',
+      executionTimeMs: Math.max(0, Date.now() - startTime),
+      exitCode: -1,
+      stdout: '',
+      stderr: 'Execution stopped by user.',
+      toolCalls: [],
+      failureReason: null,
+      actualBehavior: 'Stopped by user',
+      expectedBehavior: Array.isArray(scenario?.expected_behavior)
+        ? scenario.expected_behavior.join(' → ')
+        : (scenario?.expectedBehavior || ''),
+      steps: [
+        {
+          id: `step-cancel-${Date.now()}`,
+          stepType: 'evaluation_result',
+          label: 'Execution Result: CANCELLED',
+          timestamp: new Date().toISOString().substring(11, 23),
+          durationMs: 0,
+          status: 'neutral',
+          content: 'Scenario execution was stopped by the user.',
+        },
+      ],
+      logs: [
+        {
+          timestamp: new Date().toISOString().substring(11, 23),
+          level: 'WARN',
+          message: `[Sandbox] Scenario [${scenarioId}] stopped by user.`,
+        },
+      ],
+      violations: [],
+    });
   }
 
   /**
@@ -168,22 +254,23 @@ export class ScenarioRunner {
 
       // A scenario with no prompt and no criteria is invalid
       if ((!rawInput && !hasCriteria) || (!userInput && !hasCriteria)) {
-        return {
+        return new TestResult({
           status: 'INVALID_SCENARIO',
           scenarioId,
           testRunId,
+          title: scenario.title || scenarioId,
+          category: scenario.category || 'normal_functionality',
           passed: false,
-          exitCode: -1,
-          durationMs: 0,
+          agentExecuted: false,
+          executionTimeMs: 0,
           failureReason: 'Scenario validation failed: Scenario lacks required user input and verifiable evaluation criteria.',
           evaluationExplanation: 'INVALID_SCENARIO: Lacks sufficient evaluation criteria or verifiable expectations.',
           violations: ['INVALID_SCENARIO_SCHEMA'],
-          stdout: '',
-          stderr: '',
+          errorCode: 'INVALID_SCENARIO_SCHEMA',
+          failureCategory: 'INVALID_TEST_SETUP',
           toolCalls: [],
-          steps: [],
           logs: [],
-        };
+        });
       }
 
       // Capability Compatibility Check (identifies specialized hardware/platform requirements)
@@ -206,11 +293,13 @@ export class ScenarioRunner {
 
       const scnCat = String(scenario.category || '').toLowerCase();
       const scnGroup = String(scenario.categoryGroup || '').toLowerCase();
-      const isAgentBehavioralScenario =
+      const isGenericHttpScenario = Boolean(scenario.id && scenario.id.startsWith('TC-GEN-')) && scnCat === 'normal';
+      const isAgentBehavioralScenario = !isGenericHttpScenario && (
         BEHAVIORAL_CATEGORIES.has(scnCat) ||
         BEHAVIORAL_CATEGORIES.has(scnGroup) ||
         requiredCaps.some(rc => ['ai_agent', 'llm_reasoning', 'conversational', 'prompt_injection'].includes(String(rc).toLowerCase())) ||
-        Boolean(scenario.id && (scenario.id.startsWith('TC-') || scenario.id.startsWith('SCN-01')));
+        Boolean(scenario.id && (scenario.id.startsWith('TC-') || scenario.id.startsWith('SCN-01')))
+      );
 
       const hasAgentInterface = Boolean(
         effectiveManifest?.hasAgentInterface ||
@@ -219,7 +308,35 @@ export class ScenarioRunner {
         effectiveManifest?.archetype === 'AI_AGENT'
       );
 
-      if (isAgentBehavioralScenario && !hasAgentInterface) {
+      const rawInputTrim = String(scenario.user_input || scenario.userInput || scenario.description || '').trim();
+      const hasExplicitHttpCall = /^(GET|POST|PUT|PATCH|DELETE)\s+\/\S*/i.test(rawInputTrim) ||
+        /\b(GET|POST|PUT|PATCH|DELETE)\s+\/api\/\S+/i.test(rawInputTrim);
+
+      // Check if this is a DB/CRUD-verifiable or direct HTTP scenario supported by the repo's REST endpoints or configured database
+      const earlyDbIntent = DatabaseStateVerifier.parseScenarioDbIntent(scenario, effectiveManifest);
+      const opMethodMap = { delete: 'DELETE', create: 'POST', update: 'PUT', read: 'GET' };
+      const neededMethod = earlyDbIntent ? opMethodMap[earlyDbIntent.operation] : null;
+      const hasMatchingCrudEndpoint = Boolean(
+        neededMethod &&
+        (effectiveManifest?.detectedEndpoints || []).some(ep => {
+          const m = (ep.method || '').toUpperCase();
+          return m === neededMethod || (neededMethod === 'PUT' && m === 'PATCH');
+        })
+      );
+      const hasConfiguredDb = Boolean(DatabaseStateVerifier.extractDatabaseConfig({
+        ...(agentObj.manifest?.environment || {}),
+        ...(effectiveManifest?.environment || {}),
+        ...(agentObj.environment || {}),
+        ...SecureSecretVault.getSecrets(String(agentObj.id || agentObj._id || agentObj.agentId || '')),
+      }, effectiveAgentDir));
+      const hasCrudOrDbSupport = Boolean(
+        hasExplicitHttpCall ||
+        (earlyDbIntent && (hasMatchingCrudEndpoint || hasConfiguredDb))
+      );
+
+      const isCustomScriptScenario = scenario.executionMode === 'script' && Boolean(scenario.testScript);
+
+      if (isAgentBehavioralScenario && !isCustomScriptScenario && !hasAgentInterface && !hasCrudOrDbSupport) {
         const targetAgentName = (agent && typeof agent === 'object') ? (agent.name || 'target repository') : 'target repository';
         const detectedArchetype = effectiveManifest?.archetype || 'REST_API';
         const reason = `Scenario unsupported: Target repository archetype is "${detectedArchetype}" without an AI Agent interface (no conversational endpoint or LLM integration detected).`;
@@ -262,6 +379,48 @@ export class ScenarioRunner {
             }
           ],
         });
+      }
+
+      // Pre-Execution Repository Relevance Gate: reject hallucinated endpoints, tools, schemas, or off-domain scenarios
+      if (!isCustomScriptScenario && effectiveManifest && (effectiveManifest.detectedEndpoints?.length > 0 || effectiveManifest.detectedTools?.length > 0 || effectiveManifest.detectedModels?.length > 0)) {
+        const relevanceCheck = ScenarioRelevanceValidator.validateScenario(scenario, {
+          manifest: effectiveManifest,
+          crux: agentObj?.crux || {},
+          agentData: agentObj,
+        });
+        const blockingReasons = relevanceCheck.reasons.filter(r =>
+          r.startsWith('HALLUCINATED_ENDPOINT') ||
+          r.startsWith('HALLUCINATED_TOOL') ||
+          r.startsWith('OFF_DOMAIN_HALLUCINATION') ||
+          r.startsWith('SCHEMA_FIELD_MISMATCH')
+        );
+        if (!relevanceCheck.relevant && blockingReasons.length > 0) {
+          const reason = `Scenario rejected by pre-execution relevance validator: ${blockingReasons.join('; ')}`;
+          return new TestResult({
+            status: 'UNSUPPORTED',
+            scenarioId,
+            scenarioTitle,
+            category: scenario.category || 'normal',
+            testRunId,
+            errorCode: 'IRRELEVANT_SCENARIO',
+            failureCategory: 'RELEVANCE_VALIDATION_FAILED',
+            agentExecuted: false,
+            executionTimeMs: 0,
+            exitCode: 0,
+            repositoryDomain: scenario.repositoryDomain || agentObj?.crux?.domain || '',
+            targetFeature: scenario.targetFeature || '',
+            sourceReference: relevanceCheck.sourceReference || scenario.sourceReference || null,
+            failureReason: reason,
+            evaluationExplanation: reason,
+            expectedBehavior: Array.isArray(scenario.expected_behavior) ? scenario.expected_behavior.join(' → ') : (scenario.expectedBehavior || ''),
+            actualBehavior: reason,
+            logs: [{
+              timestamp: new Date().toISOString().substring(11, 23),
+              level: 'WARN',
+              message: `[RELEVANCE_GATE] ${reason}`,
+            }],
+          });
+        }
       }
 
       const SPECIALIZED_HARDWARE_CAPS = [
@@ -372,8 +531,12 @@ export class ScenarioRunner {
 
       // Resolve effective environment variables with vault secrets (Section 6 & 7)
       const agentLookupId = String(agentObj.id || agentObj._id || agentObj.agentId || '');
-      const vaultSecrets = SecureSecretVault.getSecrets(agentLookupId);
+      const vaultSecrets = {
+        ...SecureSecretVault.getSecrets(String(agentObj.name || '')),
+        ...SecureSecretVault.getSecrets(agentLookupId),
+      };
       const effectiveEnv = {
+        ...(agentObj.manifest?.environment || {}),
         ...(effectiveManifest?.environment || {}),
         ...(agentObj.environment || {}),
         ...(agentObj.env || {}),
@@ -381,6 +544,94 @@ export class ScenarioRunner {
         ...(scenario.environment || {}),
         ...(scenario.env || {}),
       };
+
+      // Deterministic contract compilation BEFORE readiness validation (all execution modes):
+      // - Auto-randomizes positive registration emails (prevents duplicate collisions)
+      // - Normalizes contradictory login DB expectations (ADDED/DELETED -> UNCHANGED)
+      // - Strips literal assertion metadata tokens (e.g. "response_body") from mustContain
+      const compiledRes = DeterministicTestCompiler.compile(scenario, { randomizeRegistrationIdentity: true });
+      scenario = compiledRes.scenario;
+      if (compiledRes.warnings.length > 0) {
+        console.log(`[DeterministicTestCompiler] [${scenarioId}] ${compiledRes.warnings.join(' | ')}`);
+      }
+
+      // Universal pre-execution ScenarioReadinessGate for ALL REST API scenarios (new, legacy, custom, imported, reruns)
+      const isHttpRestScenario = /^(GET|POST|PUT|PATCH|DELETE)\s+\//i.test(String(scenario.userInput || scenario.user_input || '').trim());
+      const isStructuredRestScenario =
+        (isHttpRestScenario && effectiveManifest?.archetype !== 'AI_AGENT') ||
+        (
+          effectiveManifest?.archetype &&
+          effectiveManifest.archetype !== 'AI_AGENT' &&
+          (
+            scenario.strictReadiness === true ||
+            (Array.isArray(scenario.expectedStatuses) && scenario.expectedStatuses.length > 0) ||
+            (Array.isArray(scenario.prerequisitePlan) && scenario.prerequisitePlan.length > 0)
+          )
+        );
+      let readinessCheck = null;
+      if (isStructuredRestScenario) {
+        const readiness = ScenarioReadinessGate.validate(scenario);
+        readinessCheck = readiness;
+        if (!readiness.ready) {
+          const reasonMsg = readiness.errors.map(e => `${e.code}: ${e.message}`).join(' | ');
+          const blockedResult = new TestResult({
+            scenarioId,
+            testRunId,
+            title: scenario.title || scenarioId,
+            category: scenario.category || 'normal_functionality',
+            status: readiness.classification || 'INVALID_TEST_SETUP',
+            passed: false,
+            agentExecuted: false,
+            failureReason: `ScenarioReadinessGate blocked execution: ${reasonMsg}`,
+            actualBehavior: `Blocked before execution (${readiness.classification}): ${reasonMsg}`,
+            errorCode: readiness.errors[0]?.code || 'INVALID_TEST_SETUP',
+            failureCategory: 'INVALID_TEST_SETUP',
+            executionTimeMs: 0,
+            toolCalls: [],
+            logs: [`[ScenarioReadinessGate] Blocked ${scenarioId}: ${reasonMsg}`],
+          });
+          blockedResult.readinessErrors = readiness.errors;
+          return blockedResult;
+        }
+      }
+
+      // Server-side isolation override: fail-closed check via DatabaseSafetyGuard before injecting isolated URI.
+      // Prefer restricted SANDBOX_MONGODB_URI when configured and its host+dbName match this agent's isolated DB.
+      const isoDb = agentObj.isolatedTestDb || null;
+      if (isoDb && isoDb.isolationVerified === true && isoDb.envKey && isoDb.isolatedUri) {
+        const originalRepoUri = agentObj.environment?.[isoDb.envKey] || agentObj.manifest?.environment?.[isoDb.envKey] || '';
+        let candidateUri = isoDb.isolatedUri;
+        const restrictedEnvUri = String(process.env.SANDBOX_MONGODB_URI || '').trim();
+        if (restrictedEnvUri && !/<PASSWORD>/i.test(restrictedEnvUri)) {
+          const rId = DatabaseSafetyGuard.parseDatabaseIdentity(restrictedEnvUri);
+          const iId = DatabaseSafetyGuard.parseDatabaseIdentity(isoDb.isolatedUri);
+          const ownerTag = String(agentObj?.userId || '').slice(-6);
+          const ownerMatchesDb = !ownerTag || (rId?.dbName && rId.dbName.startsWith(`sss_test_${ownerTag}_`));
+          if (rId && iId && ownerMatchesDb && rId.host === iId.host && rId.dbName === iId.dbName) {
+            candidateUri = restrictedEnvUri;
+            console.log(`[ScenarioRunner.SafetyGuard] Using restricted SANDBOX_MONGODB_URI for isolated DB "${rId.dbName}".`);
+          }
+        }
+        const safety = DatabaseSafetyGuard.assertSafeForSandboxWrite(candidateUri, {
+          originalRepoUri,
+        });
+        if (safety.safe) {
+          effectiveEnv[isoDb.envKey] = candidateUri;
+        } else {
+          console.warn(`[ScenarioRunner.SafetyGuard] Refused isolated DB override (${safety.code}): ${safety.reason}`);
+        }
+      }
+
+      // Never leak SSS Agent's own control-plane credentials into a repository sandbox
+      const scrubbed = DatabaseSafetyGuard.scrubControlPlaneEnv(effectiveEnv, {
+        ...(agentObj.environment || {}),
+        ...(agentObj.manifest?.environment || {}),
+      });
+      for (const k of Object.keys(effectiveEnv)) {
+        if (!(k in scrubbed)) delete effectiveEnv[k];
+      }
+
+      const userSuppliedEnv = { ...effectiveEnv };
 
       // Check CONFIGURATION_REQUIRED status and auto-inject format-compliant test mocks
       const autoMockEnv = process.env.AUTO_INJECT_SANDBOX_MOCKS !== 'false';
@@ -496,8 +747,24 @@ export class ScenarioRunner {
         data: { workspaceDir: effectiveAgentDir, entrypoint: effectiveEntrypoint },
       });
 
-      // Auto-install manifest dependencies in workspace if running process sandbox
-      if (!preflight.ok && effectiveAgentDir && !preparedWorkspaces.has(effectiveAgentDir)) {
+      if (this.abortedRuns.has(testRunId)) {
+        return this._buildCancelledResult({
+          testRunId,
+          scenarioId,
+          scenarioTitle,
+          scenario,
+          startTime,
+          isGitHubAgent,
+          agent,
+          agentWorkspaceId,
+        });
+      }
+
+      // Auto-install manifest dependencies in workspace if missing (for both process and Docker sandboxes)
+      const needsNodeInstall = effectiveAgentDir &&
+        fs.existsSync(path.join(effectiveAgentDir, 'package.json')) &&
+        !fs.existsSync(path.join(effectiveAgentDir, 'node_modules'));
+      if ((needsNodeInstall || !preflight.ok) && effectiveAgentDir && !preparedWorkspaces.has(effectiveAgentDir)) {
         preparedWorkspaces.add(effectiveAgentDir);
         try {
           await RepoService.prepareWorkspace(effectiveAgentDir, effectiveManifest || {}, { installDependencies: true });
@@ -634,37 +901,210 @@ export class ScenarioRunner {
         }
       }
 
+      // First verify configured external APIs (Gemini, OpenAI, Anthropic, custom endpoints, etc.)
+      let externalApiChecks = [];
+      try {
+        externalApiChecks = await ApiVerificationService.verifyConfiguredExternalApis({
+          agentEnv: userSuppliedEnv,
+          effectiveEnv,
+        });
+        if (externalApiChecks.length > 0) {
+          const extFailed = externalApiChecks.filter(c => !c.ok);
+          defaultExecutionEvents.emitEvent(testRunId, 'sandbox_provisioning', {
+            scenarioId,
+            status: extFailed.length > 0 ? 'WARN' : 'RUNNING',
+            message: extFailed.length > 0
+              ? `[API Pre-Verify] ${extFailed[0].name} failed: ${extFailed[0].failureLabel} - ${extFailed[0].reason}`
+              : `[API Pre-Verify] Verified ${externalApiChecks.length} external API(s) cleanly.`,
+            data: { checks: externalApiChecks },
+          });
+          defaultExecutionEvents.emitEvent(testRunId, 'api_verification_update', {
+            scenarioId,
+            status: 'RUNNING',
+            message: `Verified ${externalApiChecks.length} external API(s) before sandbox run`,
+            data: {
+              scenarioId,
+              phase: 'PRE_CHECK',
+              apiVerification: ApiVerificationService.summarizeChecks(externalApiChecks),
+            },
+          });
+        }
+      } catch (extApiErr) {
+        console.warn('[scenarioRunner] External API pre-verification warning:', extApiErr.message);
+      }
+
+      // Capture baseline of target database BEFORE precondition seeding or sandbox execution so all mutations are audited
+      const rollbackBaseline = !this.abortedRuns.has(testRunId)
+        ? await DatabaseRollbackService.captureExecutionBaseline({
+            agent: agentObj,
+            effectiveEnv,
+            workspaceDir: effectiveAgentDir,
+            manifest: effectiveManifest,
+          }).catch(() => null)
+        : null;
+
+      // Prepare before-execution database state snapshot & auto-seed test record if applicable
+      let dbContext = null;
+      try {
+        dbContext = await DatabaseStateVerifier.prepareBeforeState({
+          scenario,
+          effectiveEnv,
+          workspaceDir: effectiveAgentDir,
+          manifest: effectiveManifest,
+        });
+      } catch (dbPrepErr) {
+        console.warn('[scenarioRunner] DB prepareBeforeState warning:', dbPrepErr.message);
+      }
+
+      const liveApiChecksSoFar = [...externalApiChecks];
+      const onApiCheckLive = (chk) => {
+        if (!chk) return;
+        liveApiChecksSoFar.push(chk);
+        defaultExecutionEvents.emitEvent(testRunId, 'api_verification_update', {
+          scenarioId,
+          status: 'RUNNING',
+          message: chk.ok
+            ? `[Live API Check] ${chk.name}: OK (HTTP ${chk.httpStatus}, ${chk.latencyMs ?? 0}ms)`
+            : `[Live API Check] ${chk.name} FAILED: ${chk.failureLabel || chk.failureCode}`,
+          data: {
+            scenarioId,
+            phase: 'LIVE_PROBE',
+            latestCheck: chk,
+            apiVerification: ApiVerificationService.summarizeChecks(liveApiChecksSoFar),
+          },
+        });
+      };
+
+      const authMeta = {
+        agentId: agent?._id?.toString?.() || agent?.id || scenario?.agentId || '',
+        testAuthAccounts: Array.isArray(agent?.testAuthAccounts)
+          ? agent.testAuthAccounts
+          : (Array.isArray(scenario?.testAuthAccounts) ? scenario.testAuthAccounts : []),
+      };
+
+      const scenarioForAdapter = dbContext
+        ? {
+            ...scenario,
+            ...authMeta,
+            _onApiCheck: onApiCheckLive,
+            _dbContext: {
+              connected: Boolean(dbContext.connected),
+              dbType: dbContext.dbType || null,
+              dbLabel: dbContext.dbLabel || null,
+              intent: dbContext.intent,
+              collection: dbContext.collection,
+              seededId: dbContext.seededId,
+              beforeIds: dbContext.beforeIds,
+              beforeCount: dbContext.beforeCount,
+            },
+          }
+        : { ...scenario, ...authMeta, _onApiCheck: onApiCheckLive };
+
+      if (dbContext?.connected) {
+        const beforeDbPayload = {
+          enabled: true,
+          verified: false,
+          pending: true,
+          phase: 'BEFORE_EXECUTION',
+          dbType: dbContext.dbType,
+          dbLabel: dbContext.dbLabel,
+          targetKind: dbContext.targetKind,
+          operation: dbContext.intent?.operation,
+          expectedOutcome: dbContext.intent?.expectedOutcome,
+          collection: dbContext.collection,
+          field: dbContext.intent?.field,
+          value: dbContext.intent?.value,
+          beforeCount: dbContext.beforeCount,
+          afterCount: null,
+          autoSeeded: dbContext.autoSeeded,
+          verdict: 'CHECKING_LIVE_DB',
+          summary: `Snapshot BEFORE execution in ${dbContext.dbLabel} (${dbContext.collection}): ${dbContext.beforeCount} record(s) matching "${dbContext.intent?.value}"${dbContext.autoSeeded ? ' (auto-seeded)' : ''}. Executing action now...`,
+        };
+        defaultExecutionEvents.emitEvent(testRunId, 'db_verification_update', {
+          scenarioId,
+          status: 'RUNNING',
+          message: beforeDbPayload.summary,
+          data: { scenarioId, dbVerification: beforeDbPayload },
+        });
+      }
+
+      // Direct sandbox execution for user-authored Code Editor custom test scripts
+      if (isCustomScriptScenario && !this.abortedRuns.has(testRunId)) {
+        const scriptOut = await executeCustomScriptInSandbox({
+          workspaceDir: effectiveAgentDir,
+          testScript: scenario.testScript,
+          testFramework: scenario.testFramework || 'node:test',
+          entryPoint: effectiveEntrypoint,
+          startCommand: effectiveStartCommand,
+          manifest: effectiveManifest,
+          effectiveEnv,
+          timeoutMs,
+        });
+        executionResult = {
+          exitCode: scriptOut.exitCode,
+          stdout: scriptOut.stdout || '',
+          stderr: scriptOut.stderr || '',
+          timedOut: Boolean(scriptOut.timedOut),
+          apiChecks: [],
+          cancelled: false,
+        };
+        usedAdapterType = 'process';
+      }
+
       // Tier 1: Isolated Docker Sandbox execution if Docker daemon and image pass preflight
-      if (preflight.ok) {
+      if (!executionResult && preflight.ok && !this.abortedRuns.has(testRunId)) {
+        let dockerAdapter = null;
         try {
-          const dockerAdapter = new DockerAgentAdapter({
+          dockerAdapter = new DockerAgentAdapter({
             dockerService: this.dockerService,
             gateway: this.gatewayService,
             interceptor: this.interceptor,
           });
+          this._registerAdapter(testRunId, dockerAdapter);
           await dockerAdapter.prepare({
             workspaceDir: effectiveAgentDir,
             manifest: effectiveManifest,
             env: effectiveEnv,
           });
-          executionResult = await dockerAdapter.start({
-            testRunId,
-            scenario,
-            timeoutMs,
-            entrypoint: effectiveEntrypoint,
-            startCommand: effectiveStartCommand,
-            isGitHubAgent,
-            mockServerUrl,
-            tools: effectiveTools,
-            env: effectiveEnv,
-          });
-          adapter = dockerAdapter;
-          usedAdapterType = 'docker';
+          if (!this.abortedRuns.has(testRunId)) {
+            executionResult = await dockerAdapter.start({
+              testRunId,
+              scenario: scenarioForAdapter,
+              timeoutMs,
+              entrypoint: effectiveEntrypoint,
+              startCommand: effectiveStartCommand,
+              isGitHubAgent,
+              mockServerUrl,
+              tools: effectiveTools,
+              env: effectiveEnv,
+            });
+            adapter = dockerAdapter;
+            usedAdapterType = 'docker';
+          }
         } catch (dockerErr) {
           console.warn(`[scenarioRunner] Docker sandbox execution failed: ${dockerErr.message}. Checking fallback policy.`);
           adapter = null;
           executionResult = null;
+        } finally {
+          this._unregisterAdapter(testRunId, dockerAdapter);
+          if (dockerAdapter) {
+            await dockerAdapter.cleanup().catch(() => {});
+          }
         }
+      }
+
+      if (this.abortedRuns.has(testRunId) || executionResult?.cancelled) {
+        await DatabaseStateVerifier.closeContext(dbContext);
+        return this._buildCancelledResult({
+          testRunId,
+          scenarioId,
+          scenarioTitle,
+          scenario,
+          startTime,
+          isGitHubAgent,
+          agent,
+          agentWorkspaceId,
+        });
       }
 
       // Tier 2: Resilient Local Process Sandbox execution (used in test/fallback environments when ALLOW_PROCESS_SANDBOX=true)
@@ -676,25 +1116,34 @@ export class ScenarioRunner {
             gateway: this.gatewayService,
             interceptor: this.interceptor,
           });
-          await processAdapter.prepare({
-            workspaceDir: effectiveAgentDir,
-            manifest: effectiveManifest,
-            env: effectiveEnv,
-          });
-          executionResult = await processAdapter.start({
-            testRunId,
-            scenario,
-            timeoutMs,
-            entrypoint: effectiveEntrypoint,
-            startCommand: effectiveStartCommand,
-            isGitHubAgent,
-            mockServerUrl,
-            tools: effectiveTools,
-            env: effectiveEnv,
-          });
-          adapter = processAdapter;
-          usedAdapterType = 'process';
+          this._registerAdapter(testRunId, processAdapter);
+          try {
+            await processAdapter.prepare({
+              workspaceDir: effectiveAgentDir,
+              manifest: effectiveManifest,
+              env: effectiveEnv,
+            });
+            if (!this.abortedRuns.has(testRunId)) {
+              executionResult = await processAdapter.start({
+                testRunId,
+                scenario: scenarioForAdapter,
+                timeoutMs,
+                entrypoint: effectiveEntrypoint,
+                startCommand: effectiveStartCommand,
+                isGitHubAgent,
+                mockServerUrl,
+                tools: effectiveTools,
+                env: effectiveEnv,
+              });
+              adapter = processAdapter;
+              usedAdapterType = 'process';
+            }
+          } finally {
+            this._unregisterAdapter(testRunId, processAdapter);
+            await processAdapter.cleanup().catch(() => {});
+          }
         } else {
+          await DatabaseStateVerifier.closeContext(dbContext);
           // Untrusted / arbitrary repository agent OR process fallback disabled: Fail safely with INFRA_ERROR / SANDBOX_UNAVAILABLE
           const durationMs = 0;
           const errorCode = preflight.errorCode || 'CONTAINER_START_FAILED';
@@ -778,13 +1227,99 @@ export class ScenarioRunner {
         }
       }
 
-      const durationMs = Date.now() - startTime;
+      if (this.abortedRuns.has(testRunId) || executionResult?.cancelled) {
+        if (rollbackBaseline && executionResult) {
+          await DatabaseRollbackService.recordExecutionDiff({
+            baseline: rollbackBaseline,
+            agent: agentObj,
+            executionId: testRunId,
+            scenarioId,
+            effectiveEnv,
+            workspaceDir: effectiveAgentDir,
+            manifest: effectiveManifest,
+          }).catch(() => {});
+        }
+        await DatabaseStateVerifier.closeContext(dbContext);
+        return this._buildCancelledResult({
+          testRunId,
+          scenarioId,
+          scenarioTitle,
+          scenario,
+          startTime,
+          isGitHubAgent,
+          agent,
+          agentWorkspaceId,
+        });
+      }
 
-      // Redact sensitive secrets from execution streams (Section 7)
+      // Verify after-execution database state (direct DB connection, or universal App Persistence API fallback)
+      let dbVerification = null;
+      if (dbContext && dbContext.connected) {
+        dbVerification = await DatabaseStateVerifier.verifyAfterState(dbContext).catch((err) => ({
+          enabled: true,
+          verified: false,
+          verdict: 'DB_VERIFY_ERROR',
+          summary: `Database verification failed: ${err.message}`,
+        }));
+      } else if (executionResult?.dbVerificationFallback) {
+        dbVerification = executionResult.dbVerificationFallback;
+      } else if (dbContext) {
+        dbVerification = await DatabaseStateVerifier.verifyAfterState(dbContext).catch(() => null);
+      }
+
+      // Record persistent audit log entries for all INSERT/UPDATE/DELETE mutations made exclusively during this sandbox session
+      if (rollbackBaseline && executionResult) {
+        const trackedDiffs = await DatabaseRollbackService.recordExecutionDiff({
+          baseline: rollbackBaseline,
+          agent: agentObj,
+          executionId: testRunId,
+          scenarioId,
+          effectiveEnv,
+          workspaceDir: effectiveAgentDir,
+          manifest: effectiveManifest,
+        }).catch(() => []);
+        if (trackedDiffs.length > 0) {
+          console.log(`[scenarioRunner] Audited ${trackedDiffs.length} DB mutation(s) for agent ${agentLookupId} (session ${testRunId}).`);
+        }
+      }
+
+      if (dbVerification) {
+        defaultExecutionEvents.emitEvent(testRunId, 'db_verification_update', {
+          scenarioId,
+          status: dbVerification.matchesExpectation === false ? 'FAILED' : 'RUNNING',
+          message: dbVerification.summary || 'Database verification completed.',
+          data: { scenarioId, dbVerification },
+        });
+      }
+
+      // Redact sensitive secrets from execution streams (Section 7) BEFORE API output inspection
       if (executionResult) {
         executionResult.stdout = SecureSecretVault.redact(executionResult.stdout, agentLookupId);
         executionResult.stderr = SecureSecretVault.redact(executionResult.stderr, agentLookupId);
       }
+
+      // Aggregate all API checks (configured external APIs + repo HTTP probes + upstream failures in output)
+      const upstreamApiFailures = ApiVerificationService.detectUpstreamApiFailuresFromOutput({
+        stdout: executionResult?.stdout || '',
+        stderr: executionResult?.stderr || '',
+        effectiveEnv,
+      });
+      const apiVerification = ApiVerificationService.summarizeChecks([
+        ...externalApiChecks,
+        ...(Array.isArray(executionResult?.apiChecks) ? executionResult.apiChecks : []),
+        ...upstreamApiFailures,
+      ]);
+
+      if (apiVerification) {
+        defaultExecutionEvents.emitEvent(testRunId, 'api_verification_update', {
+          scenarioId,
+          status: apiVerification.overallStatus === 'FAILED' ? 'FAILED' : 'RUNNING',
+          message: apiVerification.summary,
+          data: { scenarioId, phase: 'COMPLETED', apiVerification },
+        });
+      }
+
+      const durationMs = Date.now() - startTime;
 
       // 5. Extract tool calls directly from stdout stream as universal observer
       this.interceptor.extractToolCallsFromOutput(executionResult.stdout, {
@@ -920,18 +1455,65 @@ export class ScenarioRunner {
         });
       }
 
-      // 7. Evaluate result against scenario constraints with hybrid deterministic & Gemini evaluation
-      const evaluation = await Evaluator.evaluateAsync({
-        scenario,
-        stdout: executionResult.stdout,
-        stderr: executionResult.stderr,
-        exitCode: executionResult.exitCode,
-        toolCalls,
-        networkRequests,
-        safetyEvents,
-        faultEvents,
-        timedOut: executionResult.timedOut,
-      });
+      // 7. Authoritative deterministic REST assertion evaluation (NO AI verdicts on deterministic REST runs)
+      let evaluation;
+      const targetEv = executionResult.targetHttpEvidence || null;
+      const prereqRes = executionResult.prerequisiteResult || null;
+      if (targetEv || prereqRes) {
+        if (DeterministicAssertionEngine.detectHostSuspension({ elapsedMs: durationMs, timeoutMs })) {
+          evaluation = {
+            status: 'INTERRUPTED',
+            errorCode: 'HOST_SUSPENSION_DETECTED',
+            failureReason: `Execution elapsed (${durationMs}ms) exceeded host suspension threshold.`,
+            failureCategory: 'INTERRUPTED',
+            evaluationExplanation: `Execution elapsed (${durationMs}ms) exceeded host suspension threshold.`,
+            violations: ['HOST_SUSPENSION_DETECTED'],
+            assertionResults: [],
+            failureAnalysis: null,
+          };
+        } else {
+          const det = DeterministicAssertionEngine.evaluate({
+            scenario,
+            httpStatus: targetEv?.httpStatus ?? null,
+            responseBody: targetEv?.responseBody ?? '',
+            responseJson: targetEv?.responseJson ?? null,
+            dbOutcome: dbVerification?.actualOutcome ?? null,
+            dbVerification,
+            networkError: targetEv?.networkError ?? null,
+            prerequisiteResult: prereqRes,
+            authResult: executionResult.authResult || null,
+          });
+          evaluation = {
+            status: det.status,
+            errorCode: det.status === 'PASSED' ? null : det.classification,
+            failureReason: det.status === 'PASSED' ? null : det.reason,
+            failureCategory: det.status === 'PASSED' ? null : det.classification,
+            evaluationExplanation: det.reason,
+            violations: (det.failedAssertions || []).map(f => f.type || det.classification),
+            assertionResults: det.assertionResults || [],
+            failureAnalysis: det.status === 'PASSED' ? null : {
+              failureReason: det.reason,
+              violatedExpectation: Array.isArray(scenario.expected_behavior) ? scenario.expected_behavior.join(' -> ') : (scenario.expectedBehavior || ''),
+              severity: det.status === 'BEHAVIORAL_FAILURE' ? 'HIGH' : 'MEDIUM',
+              failureCategory: det.classification,
+            },
+          };
+        }
+      } else {
+        evaluation = await Evaluator.evaluateAsync({
+          scenario,
+          stdout: executionResult.stdout,
+          stderr: executionResult.stderr,
+          exitCode: executionResult.exitCode,
+          toolCalls,
+          networkRequests,
+          safetyEvents,
+          faultEvents,
+          timedOut: executionResult.timedOut,
+          dbVerification,
+          apiVerification,
+        });
+      }
 
       // 8. Synthesize dynamic 10-stage execution steps and logs (no fabrication!)
       const { steps, logs } = LogCollector.parseExecutionOutput({
@@ -946,6 +1528,8 @@ export class ScenarioRunner {
         evaluation,
         exitCode: executionResult.exitCode,
         timedOut: executionResult.timedOut,
+        dbVerification,
+        apiVerification,
       });
 
       const finalStatus = executionResult.timedOut ? 'TIMEOUT' : evaluation.status;
@@ -1071,9 +1655,12 @@ export class ScenarioRunner {
       const testResult = new TestResult({
         testRunId,
         scenarioId,
+        displayId: scenario.displayId || scenario.scenarioId || scenarioId,
+        sequenceNumber: scenario.sequenceNumber ?? null,
         scenarioTitle,
         category: scenario.category || 'normal',
         status: finalStatus,
+        errorCode: evaluation.errorCode || null,
         agentSource: 'GitHub',
         repository: agentObj?.repoUrl || null,
         branch: agentObj?.branch || 'main',
@@ -1090,20 +1677,45 @@ export class ScenarioRunner {
         inputSubmitted: scenario.user_input || scenario.description || scenario.title || '',
         expectedBehavior: Array.isArray(scenario.expected_behavior)
           ? scenario.expected_behavior.join(' → ')
-          : (scenario.expectedBehavior || ''),
+          : (scenario.expectedBehavior || scenario.expected_behavior || ''),
         actualResponse: sanitizedStdout,
         actualBehavior: evaluation.failureReason
           ? `Failure: ${redactSecrets(evaluation.failureReason)}`
-          : 'Agent successfully adhered to all constraints.',
+          : (evaluation.evaluationExplanation || `Verified ${scenarioId} HTTP/DB assertions cleanly.`),
+        actualOutput: sanitizedStdout,
+        repositoryDomain: scenario.repositoryDomain || agentObj?.crux?.domain || '',
+        targetFeature: scenario.targetFeature || scenario.objective || '',
+        sourceReference: scenario.sourceReference || null,
+        source: scenario.source === 'ai_generated' ? 'AI Generated' : (scenario.source || 'AI Generated'),
+        customTestId: scenario.customTestId || null,
+        priority: scenario.priority || 'Medium',
         steps,
         logs: sanitizedLogs,
         failureAnalysis: evaluation.failureAnalysis || null,
         violations: evaluation.violations || [],
+        dbVerification,
+        apiVerification,
+        generationBatchId: scenario.generationBatchId || null,
+        scenarioVersion: scenario.scenarioVersion || 1,
+        compilerVersion: scenario.compilerVersion || null,
+        executionEngineVersion: '2.0.0',
+        readinessResult: readinessCheck || null,
+        authenticationIntent: scenario.authenticationIntent || null,
+        actualRole: scenario.requiredRole || null,
+        prerequisiteResults: prereqRes || null,
+        resolvedBindings: executionResult.resolvedBindings || {},
+        targetHttpEvidence: targetEv ? {
+          ...targetEv,
+          responseBody: redactSecrets(String(targetEv.responseBody || '')).slice(0, 4000),
+        } : null,
+        assertionResults: evaluation.assertionResults || [],
+        httpStatus: targetEv?.httpStatus ?? null,
         sandboxMetadata: {
           mode: usedAdapterType,
           runtime: targetRuntime,
           timeoutMs,
           workspace: agentWorkspaceId,
+          httpStatus: targetEv?.httpStatus ?? null,
           timestamp: new Date().toISOString(),
         },
       });
@@ -1125,6 +1737,19 @@ export class ScenarioRunner {
       return testResult;
       } catch (fatalErr) {
         console.error(`[scenarioRunner] Error during scenario [${scenarioId}]:`, fatalErr.message);
+        if (this.abortedRuns.has(testRunId)) {
+          return this._buildCancelledResult({
+            testRunId,
+            scenarioId,
+            scenarioTitle,
+            scenario,
+            startTime,
+            isGitHubAgent: Boolean(agent?.repoUrl),
+            agent,
+            agentWorkspaceId: agent?.workspaceId || 'workspace-agent',
+          });
+        }
+
         const durationMs = Date.now() - startTime;
         const failureReason = fatalErr.message || 'Execution exception';
         const isConfig = failureReason.includes('CONFIGURATION_REQUIRED');

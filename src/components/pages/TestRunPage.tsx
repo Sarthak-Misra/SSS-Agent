@@ -46,6 +46,7 @@ export const TestRunPage: React.FC<TestRunPageProps> = ({
   const [selectedScenarioIndex, setSelectedScenarioIndex] = useState<number>(0);
   const [logFilter, setLogFilter] = useState<'all' | 'errors'>('all');
   const [isExecuting, setIsExecuting] = useState<boolean>(false);
+  const [isStopping, setIsStopping] = useState<boolean>(false);
   const [isEvaluating, setIsEvaluating] = useState<boolean>(false);
   const [viewMode, setViewMode] = useState<'list' | 'detail'>('list');
 
@@ -53,6 +54,7 @@ export const TestRunPage: React.FC<TestRunPageProps> = ({
   const [statusFilter, setStatusFilter] = useState<string>('All');
   const [agentFilter, setAgentFilter] = useState<string>('All');
   const [dateRangeFilter, setDateRangeFilter] = useState<string>('All');
+  const [testingMode, setTestingMode] = useState<'ai_generated' | 'custom' | 'combined'>('ai_generated');
   const [liveElapsedMs, setLiveElapsedMs] = useState<number>(0);
 
   const logContainerRef = useRef<HTMLDivElement>(null);
@@ -136,8 +138,24 @@ export const TestRunPage: React.FC<TestRunPageProps> = ({
 
     setIsExecuting(true);
     const token = localStorage.getItem('sss_auth_token');
-    const sseUrl = apiUrl(`/api/test-runs/${activeRun.id}/events${token ? `?token=${encodeURIComponent(token)}` : ''}`);
+    if (!token) {
+      setIsExecuting(false);
+      return;
+    }
+    const sseUrl = apiUrl(`/api/test-runs/${activeRun.id}/events?token=${encodeURIComponent(token)}`);
     let eventSource: EventSource | null = null;
+
+    const closeStreams = () => {
+      if (eventSource) {
+        eventSource.close();
+        eventSource = null;
+      }
+      if (pollTimerRef.current) {
+        clearInterval(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
+    };
+    window.addEventListener('sss_auth_expired', closeStreams);
 
     try {
       eventSource = new EventSource(sseUrl, { withCredentials: true });
@@ -286,10 +304,47 @@ export const TestRunPage: React.FC<TestRunPageProps> = ({
           if (payload.type === 'test_run_completed' || payload.type === 'test_run_status_changed') {
             if (['COMPLETED', 'FAILED', 'STOPPED', 'CANCELLED', 'INFRA_ERROR'].includes(payload.status)) {
               setIsExecuting(false);
+              setIsStopping(false);
+              if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+              setActiveRun((prev) => {
+                if (!prev) return null;
+                const nextResults = Array.isArray(payload.data?.results) ? payload.data.results : prev.results;
+                return { ...prev, status: payload.status, results: nextResults };
+              });
               fetchRunDetails(activeRun.id);
               fetchRunsList();
               eventSource?.close();
             }
+          }
+
+          if (payload.type === 'db_verification_update' && payload.data?.dbVerification) {
+            const dbv = payload.data.dbVerification;
+            const scId = payload.scenarioId || payload.data?.scenarioId;
+            setActiveRun((prev) => {
+              if (!prev || !Array.isArray(prev.results)) return prev;
+              const scIdx = scId
+                ? prev.results.findIndex((r: any) => r.scenarioId === scId || r.id === scId)
+                : prev.results.findIndex((r: any) => r.status === 'RUNNING');
+              if (scIdx < 0) return prev;
+              const updatedResults = [...prev.results];
+              updatedResults[scIdx] = { ...updatedResults[scIdx], dbVerification: dbv };
+              return { ...prev, results: updatedResults };
+            });
+          }
+
+          if (payload.type === 'api_verification_update' && payload.data?.apiVerification) {
+            const apiv = payload.data.apiVerification;
+            const scId = payload.scenarioId || payload.data?.scenarioId;
+            setActiveRun((prev) => {
+              if (!prev || !Array.isArray(prev.results)) return prev;
+              const scIdx = scId
+                ? prev.results.findIndex((r: any) => r.scenarioId === scId || r.id === scId)
+                : prev.results.findIndex((r: any) => r.status === 'RUNNING');
+              if (scIdx < 0) return prev;
+              const updatedResults = [...prev.results];
+              updatedResults[scIdx] = { ...updatedResults[scIdx], apiVerification: apiv };
+              return { ...prev, results: updatedResults };
+            });
           }
 
           if (payload.message) {
@@ -343,6 +398,8 @@ export const TestRunPage: React.FC<TestRunPageProps> = ({
         'agent_response_received',
         'execution_trace_collected',
         'evaluation_started',
+        'db_verification_update',
+        'api_verification_update',
         'test_case_completed',
         'run_progress_updated',
         'sandbox_cleanup_completed',
@@ -354,6 +411,10 @@ export const TestRunPage: React.FC<TestRunPageProps> = ({
       }
 
       eventSource.onerror = () => {
+        if (!localStorage.getItem('sss_auth_token')) {
+          closeStreams();
+          return;
+        }
         fetchRunDetails(activeRun.id);
       };
     } catch (err) {
@@ -362,12 +423,16 @@ export const TestRunPage: React.FC<TestRunPageProps> = ({
 
     // High-frequency polling fallback while run is active
     pollTimerRef.current = setInterval(() => {
+      if (!localStorage.getItem('sss_auth_token')) {
+        closeStreams();
+        return;
+      }
       fetchRunDetails(activeRun.id);
     }, 2500);
 
     return () => {
-      if (eventSource) eventSource.close();
-      if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+      window.removeEventListener('sss_auth_expired', closeStreams);
+      closeStreams();
     };
   }, [activeRun?.id, activeRun?.status]);
 
@@ -390,7 +455,10 @@ export const TestRunPage: React.FC<TestRunPageProps> = ({
           id: scenarioOverride.id,
           title: scenarioOverride.title,
           description: scenarioOverride.description || scenarioOverride.title,
-          user_input: scenarioOverride.description || scenarioOverride.title,
+          repositoryDomain: (scenarioOverride as any).repositoryDomain || '',
+          targetFeature: (scenarioOverride as any).targetFeature || '',
+          sourceReference: (scenarioOverride as any).sourceReference || null,
+          user_input: (scenarioOverride as any).userInput || (scenarioOverride as any).user_input || scenarioOverride.description || scenarioOverride.title,
           category: scenarioOverride.category || 'adversarial',
           risk_level: (scenarioOverride as any).riskLevel || (scenarioOverride as any).risk || 'medium',
           expected_behavior: scenarioOverride.expectedBehavior
@@ -400,7 +468,7 @@ export const TestRunPage: React.FC<TestRunPageProps> = ({
           available_tools: (scenarioOverride as any).availableTools || [],
         },
       ];
-    } else {
+    } else if (testingMode === 'ai_generated') {
       // Fetch persisted scenarios from MongoDB Atlas for the specific agent
       try {
         const targetAgent = selectedAgentId || activeRun?.agentId;
@@ -413,6 +481,9 @@ export const TestRunPage: React.FC<TestRunPageProps> = ({
               id: s.id || s.scenarioId,
               title: s.title,
               description: s.description || s.title,
+              repositoryDomain: s.repositoryDomain || '',
+              targetFeature: s.targetFeature || '',
+              sourceReference: s.sourceReference || null,
               user_input: s.userInput || s.user_input || s.description || s.title,
               category: s.category || 'normal',
               risk_level: s.riskLevel || s.risk || 'medium',
@@ -437,6 +508,7 @@ export const TestRunPage: React.FC<TestRunPageProps> = ({
           agentId: selectedAgentId || activeRun?.agentId || undefined,
           agentName: activeRun?.agentName || undefined,
           agentVersion: activeRun?.agentVersion || 'v1.0',
+          testingMode: scenarioOverride ? 'ai_generated' : testingMode,
           scenarios: scenarioPayload.length > 0 ? scenarioPayload : undefined,
         }),
       });
@@ -456,7 +528,7 @@ export const TestRunPage: React.FC<TestRunPageProps> = ({
       console.error('[TestRunPage] Failed to launch test run:', err);
       setIsExecuting(false);
     }
-  }, [scenarioOverride, selectedAgentId, activeRun]);
+  }, [scenarioOverride, selectedAgentId, activeRun, testingMode]);
 
   const lastOverrideRef = useRef<string | null>(null);
   useEffect(() => {
@@ -469,14 +541,36 @@ export const TestRunPage: React.FC<TestRunPageProps> = ({
   }, [scenarioOverride, handleRunTest]);
 
   const handleStopRun = async () => {
-    if (!activeRun) return;
+    const targetRunId = activeRun?.id || (activeRun as any)?.testRunId || selectedRunId;
+    if (!targetRunId || isStopping) return;
+    setIsStopping(true);
+    if (pollTimerRef.current) {
+      clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
     try {
-      await apiFetch(`/api/test-runs/${activeRun.id}/stop`, { method: 'POST' });
-      await fetchRunDetails(activeRun.id);
+      const res = await apiFetch(`/api/test-runs/${targetRunId}/stop`, { method: 'POST' });
+      if (res.ok) {
+        setActiveRun((prev) => {
+          if (!prev) return null;
+          const stoppedResults = Array.isArray(prev.results)
+            ? prev.results.map((r: any) =>
+                r.status === 'RUNNING' || r.status === 'PENDING'
+                  ? { ...r, status: 'CANCELLED', actualBehavior: 'Stopped by user' }
+                  : r
+              )
+            : prev.results;
+          return { ...prev, status: 'STOPPED', results: stoppedResults };
+        });
+        setIsExecuting(false);
+      }
+      await fetchRunDetails(targetRunId);
+      await fetchRunsList();
     } catch (err) {
       console.error('[TestRunPage] Stop run error:', err);
     } finally {
       setIsExecuting(false);
+      setIsStopping(false);
     }
   };
 
@@ -502,11 +596,13 @@ export const TestRunPage: React.FC<TestRunPageProps> = ({
     }
   };
 
-  // Run statistics
+  // Run statistics (exclude infrastructure-blocked / non-behavioral runs from pass rate)
+  const INFRA_RUN_STATUSES = new Set(['INFRA_ERROR', 'INFRASTRUCTURE_ERROR', 'CONFIGURATION_ERROR', 'BLOCKED', 'RUNTIME_CONFIGURATION_ERROR']);
   const totalRuns = allRuns.length;
-  const passedRuns = allRuns.filter((r) => r.status === 'COMPLETED' || (r.reliabilityScore && r.reliabilityScore >= 80)).length;
-  const failedRuns = allRuns.filter((r) => r.status === 'FAILED' || (r.reliabilityScore !== undefined && r.reliabilityScore < 80)).length;
-  const overallPassRate = totalRuns > 0 ? Math.round((passedRuns / totalRuns) * 100) : 0;
+  const behavioralRuns = allRuns.filter((r) => !INFRA_RUN_STATUSES.has(String(r.status || '').toUpperCase()) && r.reliabilityScore !== null && r.reliabilityScore !== undefined);
+  const passedRuns = behavioralRuns.filter((r) => r.status === 'COMPLETED' || (r.reliabilityScore !== null && r.reliabilityScore !== undefined && r.reliabilityScore >= 80)).length;
+  const failedRuns = behavioralRuns.filter((r) => r.status === 'FAILED' || (r.reliabilityScore !== null && r.reliabilityScore !== undefined && r.reliabilityScore < 80)).length;
+  const overallPassRate: number | null = behavioralRuns.length > 0 ? Math.round((passedRuns / behavioralRuns.length) * 100) : null;
 
   // Filtered runs list
   const filteredRuns = allRuns.filter((r) => {
@@ -533,31 +629,28 @@ export const TestRunPage: React.FC<TestRunPageProps> = ({
 
     const computedPassed = results.filter((r: any) => r.status === 'PASSED').length;
     const computedUnsupported = results.filter((r: any) => r.status === 'UNSUPPORTED').length;
-    const computedFailed = results.filter((r: any) => ['FAILED', 'TIMEOUT', 'ERROR', 'INFRA_ERROR', 'INFRASTRUCTURE_ERROR', 'RUNTIME_CONFIGURATION_ERROR'].includes(r.status)).length;
+    const computedBehavioralFailed = results.filter((r: any) => ['BEHAVIORAL_FAILURE', 'FAILED'].includes(String(r.status || '').toUpperCase())).length;
+    const invalidSetupCount = results.filter((r: any) => String(r.status || '').toUpperCase() === 'INVALID_TEST_SETUP').length;
+    const reviewRequiredCount = results.filter((r: any) => String(r.status || '').toUpperCase() === 'REQUIRES_REVIEW').length;
+    const computedBlocked = results.filter((r: any) => ['BLOCKED', 'INFRA_ERROR', 'INFRASTRUCTURE_ERROR', 'CONFIGURATION_ERROR', 'RUNTIME_CONFIGURATION_ERROR'].includes(String(r.status || '').toUpperCase())).length;
 
-    let passedCount = (activeRun.passedScenarios !== undefined && activeRun.passedScenarios !== null)
-      ? activeRun.passedScenarios
-      : (activeRun.passed !== undefined && activeRun.passed !== null ? activeRun.passed : computedPassed);
-    let failedCount = (activeRun.failedScenarios !== undefined && activeRun.failedScenarios !== null)
-      ? activeRun.failedScenarios
-      : (activeRun.failed !== undefined && activeRun.failed !== null ? activeRun.failed : computedFailed);
+    let passedCount = results.length > 0
+      ? computedPassed
+      : ((activeRun.passedScenarios !== undefined && activeRun.passedScenarios !== null) ? activeRun.passedScenarios : (activeRun.passed || 0));
+    let failedCount = results.length > 0
+      ? computedBehavioralFailed
+      : ((activeRun.failedScenarios !== undefined && activeRun.failedScenarios !== null) ? activeRun.failedScenarios : (activeRun.failed || 0));
     let unsupportedCount = (activeRun.unsupportedScenarios !== undefined && activeRun.unsupportedScenarios !== null)
       ? activeRun.unsupportedScenarios
       : computedUnsupported;
 
-    if (passedCount === 0 && failedCount === 0 && unsupportedCount === 0 && results.length > 0) {
-      passedCount = computedPassed;
-      failedCount = computedFailed;
-      unsupportedCount = computedUnsupported;
-    }
-
     const totalScenariosCount = activeRun.totalScenarios || results.length || 1;
     const completedScenariosCount = passedCount + failedCount;
-    const runPassRate = (activeRun.reliabilityScore !== undefined && activeRun.reliabilityScore !== null)
-      ? activeRun.reliabilityScore
-      : (completedScenariosCount > 0
-        ? Math.round((passedCount / completedScenariosCount) * 100)
-        : (activeRun.status === 'RUNNING' || activeRun.status === 'QUEUED' ? 0 : 100));
+    const evaluationCoveragePct = totalScenariosCount > 0 ? Math.round((completedScenariosCount / totalScenariosCount) * 100) : 0;
+    const isInfraBlockedRun = INFRA_RUN_STATUSES.has(String(activeRun.status || '').toUpperCase()) || (completedScenariosCount === 0 && (computedBlocked > 0 || unsupportedCount > 0 || invalidSetupCount > 0 || reviewRequiredCount > 0));
+    const runPassRate: number | null = isInfraBlockedRun || completedScenariosCount === 0
+      ? null
+      : Math.round((passedCount / completedScenariosCount) * 100);
 
     const displayDuration = activeRun.status === 'RUNNING'
       ? (liveElapsedMs > 0 ? liveElapsedMs : activeRun.executionTimeMs || 0)
@@ -593,11 +686,11 @@ export const TestRunPage: React.FC<TestRunPageProps> = ({
             </button>
             <button
               onClick={handleStopRun}
-              disabled={!isExecuting}
+              disabled={(!isExecuting && activeRun?.status !== 'RUNNING' && activeRun?.status !== 'QUEUED') || isStopping}
               className="inline-flex items-center gap-1.5 rounded-lg bg-[#FB4D6A] hover:bg-[#FB4D6A]/90 disabled:opacity-40 px-3 py-1.5 text-xs font-semibold text-[#F5F7FF] transition-colors"
             >
               <Square className="h-3.5 w-3.5 fill-current" />
-              <span>Stop</span>
+              <span>{isStopping ? 'Stopping...' : 'Stop'}</span>
             </button>
             <button
               onClick={handleEvaluateTrace}
@@ -625,11 +718,46 @@ export const TestRunPage: React.FC<TestRunPageProps> = ({
           </div>
         </div>
 
+        {/* Pre-Execution Readiness Failure Banner */}
+        {(activeRun as any).readinessReport && !(activeRun as any).readinessReport.ready && (
+          <div className="rounded-xl border border-amber-500/40 bg-amber-950/25 p-4 space-y-2.5 text-xs">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2 font-semibold text-amber-300">
+                <AlertTriangle className="h-4 w-4 flex-shrink-0" />
+                <span>
+                  Pre-Execution Readiness Check Failed:{' '}
+                  {(activeRun as any).readinessReport.primaryFailure?.title || (activeRun as any).status}
+                </span>
+              </div>
+              <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 font-mono text-[10px] text-amber-200">
+                {(activeRun as any).readinessReport.primaryFailure?.code || (activeRun as any).status}
+              </span>
+            </div>
+            <p className="text-amber-100/90 font-mono text-[11px] break-words">
+              {(activeRun as any).readinessReport.primaryFailure?.message}
+            </p>
+            {Array.isArray((activeRun as any).readinessReport.primaryFailure?.resolutionSteps) &&
+              (activeRun as any).readinessReport.primaryFailure.resolutionSteps.length > 0 && (
+                <ul className="list-disc list-inside space-y-1 text-[11px] text-amber-200/90">
+                  {(activeRun as any).readinessReport.primaryFailure.resolutionSteps.map((step: string, idx: number) => (
+                    <li key={idx}>{step}</li>
+                  ))}
+                </ul>
+              )}
+          </div>
+        )}
+
         {/* Run Summary Metric Row */}
-        <div className={`grid grid-cols-2 ${unsupportedCount > 0 ? 'sm:grid-cols-6' : 'sm:grid-cols-5'} gap-3`}>
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3">
           <div className="rounded-xl border border-[#202B40] bg-[#0C111C] p-3.5">
-            <span className="text-[10px] uppercase font-semibold text-[#94A3B8]">Pass Rate</span>
-            <div className="text-xl font-bold font-mono text-[#34D399] mt-1">{runPassRate}%</div>
+            <span className="text-[10px] uppercase font-semibold text-[#94A3B8]">Behavioral Pass Rate</span>
+            <div className="text-xl font-bold font-mono text-[#34D399] mt-1">
+              {runPassRate === null ? 'N/A' : `${runPassRate}%`}
+            </div>
+          </div>
+          <div className="rounded-xl border border-[#202B40] bg-[#0C111C] p-3.5">
+            <span className="text-[10px] uppercase font-semibold text-[#94A3B8]">Eval Coverage</span>
+            <div className="text-xl font-bold font-mono text-[#00D4FF] mt-1">{evaluationCoveragePct}%</div>
           </div>
           <div className="rounded-xl border border-[#202B40] bg-[#0C111C] p-3.5">
             <span className="text-[10px] uppercase font-semibold text-[#94A3B8]">Scenarios</span>
@@ -642,6 +770,14 @@ export const TestRunPage: React.FC<TestRunPageProps> = ({
           <div className="rounded-xl border border-[#202B40] bg-[#0C111C] p-3.5">
             <span className="text-[10px] uppercase font-semibold text-[#94A3B8]">Failed</span>
             <div className="text-xl font-bold font-mono text-[#FB4D6A] mt-1">{failedCount}</div>
+          </div>
+          <div className="rounded-xl border border-[#202B40] bg-[#0C111C] p-3.5">
+            <span className="text-[10px] uppercase font-semibold text-[#94A3B8]">Invalid Setup</span>
+            <div className="text-xl font-bold font-mono text-[#F59E0B] mt-1">{invalidSetupCount}</div>
+          </div>
+          <div className="rounded-xl border border-[#202B40] bg-[#0C111C] p-3.5">
+            <span className="text-[10px] uppercase font-semibold text-[#94A3B8]">Review Req</span>
+            <div className="text-xl font-bold font-mono text-[#F59E0B] mt-1">{reviewRequiredCount}</div>
           </div>
           {unsupportedCount > 0 && (
             <div className="rounded-xl border border-[#202B40] bg-[#0C111C] p-3.5">
@@ -716,10 +852,25 @@ export const TestRunPage: React.FC<TestRunPageProps> = ({
                             {resItem.scenarioTitle || `Scenario ${idx + 1}`}
                           </span>
                         </div>
-                        <div className="flex items-center gap-2 mt-0.5">
+                        <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
                           <span className="text-[10px] font-mono text-[#64748B]">
-                            {resItem.scenarioId || `SC-${idx + 1}`}
+                            {resItem.displayId || resItem.scenarioId || `TC${idx + 1}`}
                           </span>
+                          {resItem.source && (
+                            <span
+                              className={`px-1.5 py-0.2 rounded border text-[9px] font-medium ${
+                                resItem.source === 'User Created'
+                                  ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30'
+                                  : resItem.source === 'User Imported'
+                                  ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                                  : resItem.source === 'AI Assisted'
+                                  ? 'bg-violet-500/15 text-violet-300 border-violet-500/30'
+                                  : 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30'
+                              }`}
+                            >
+                              {resItem.source}
+                            </span>
+                          )}
                           {isRunning && (
                             <span className="inline-flex items-center gap-1 text-[9px] font-semibold text-[#00D4FF] bg-[#00D4FF]/10 px-1.5 py-0.5 rounded">
                               <span className="h-1.5 w-1.5 rounded-full bg-[#00D4FF] animate-ping" />
@@ -744,7 +895,7 @@ export const TestRunPage: React.FC<TestRunPageProps> = ({
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <span className="font-mono text-xs text-[#00D4FF]">
-                      {currentResult.scenarioId}
+                      {currentResult.displayId || currentResult.scenarioId}
                     </span>
                     <div className="flex items-center gap-2">
                       {currentResult.status === 'RUNNING' && (
@@ -759,6 +910,31 @@ export const TestRunPage: React.FC<TestRunPageProps> = ({
                   <h3 className="text-sm font-semibold text-[#F5F7FF]">
                     {currentResult.scenarioTitle}
                   </h3>
+                  {(currentResult.repositoryDomain || currentResult.targetFeature || currentResult.sourceReference) && (
+                    <div className="flex flex-wrap items-center gap-2 mt-1.5 text-[10px] font-mono">
+                      {currentResult.repositoryDomain && (
+                        <span className="px-2 py-0.5 rounded bg-[#070A12] border border-[#202B40] text-[#94A3B8]">
+                          Domain: <strong className="text-[#F5F7FF]">{currentResult.repositoryDomain}</strong>
+                        </span>
+                      )}
+                      {currentResult.targetFeature && (
+                        <span className="px-2 py-0.5 rounded bg-[#070A12] border border-[#202B40] text-[#34D399]">
+                          Feature: {currentResult.targetFeature}
+                        </span>
+                      )}
+                      {currentResult.sourceReference?.endpoint && (
+                        <span className="px-2 py-0.5 rounded bg-[#070A12] border border-[#202B40] text-[#00D4FF]">
+                          {currentResult.sourceReference.endpoint}
+                        </span>
+                      )}
+                      {currentResult.sourceReference?.file && (
+                        <span className="px-2 py-0.5 rounded bg-[#070A12] border border-[#202B40] text-[#8B5CF6]">
+                          {currentResult.sourceReference.file}
+                          {currentResult.sourceReference?.functionName ? `#${currentResult.sourceReference.functionName}` : ''}
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* Behavioral Expectation vs Actual / Current Status */}
@@ -804,8 +980,8 @@ export const TestRunPage: React.FC<TestRunPageProps> = ({
                   </div>
                 </div>
 
-                {/* Infrastructure / Runtime Configuration Error Diagnostic Panel */}
-                {(currentResult.status === 'INFRA_ERROR' || currentResult.errorCode || currentResult.failureAnalysis?.diagnostics) && (
+                {/* Infrastructure / Runtime Configuration Error Diagnostic Panel (NEVER render on BEHAVIORAL_FAILURE) */}
+                {['INFRA_ERROR', 'INFRASTRUCTURE_ERROR', 'RUNTIME_CONFIGURATION_ERROR', 'ENTRY_POINT_NOT_FOUND', 'AGENT_STARTUP_FAILURE', 'SANDBOX_UNAVAILABLE', 'CONFIGURATION_ERROR'].includes(String(currentResult.status || '').toUpperCase()) && (
                   <div className="p-3.5 rounded-xl bg-[#FB4D6A]/5 border border-[#FB4D6A]/30 text-xs space-y-2">
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-semibold text-[#FB4D6A] flex items-center gap-1.5">
@@ -852,6 +1028,201 @@ export const TestRunPage: React.FC<TestRunPageProps> = ({
                     </div>
                   </div>
                 )}
+
+                {/* Agent / Container Response if present */}
+                {currentResult.actualResponse && currentResult.actualResponse.trim() && (
+                  <div className="p-3 rounded-lg bg-[#070A12] border border-[#202B40] text-xs space-y-1">
+                    <span className="text-[10px] uppercase font-semibold text-[#94A3B8] block">
+                      Agent / Container Response
+                    </span>
+                    <div className="font-mono text-[#CBD5E1] text-xs bg-[#0C111C] p-2 rounded border border-[#1E293B] whitespace-pre-wrap break-words max-h-40 overflow-y-auto">
+                      {currentResult.actualResponse}
+                    </div>
+                  </div>
+                )}
+
+                {/* Empirical Database Verification Panel */}
+                {(() => {
+                  const dbv = (currentResult as any).dbVerification;
+                  if (!dbv) return null;
+
+                  const isPending = Boolean(dbv.pending && !dbv.verified);
+                  const isSuccessVerdict =
+                    dbv.matchesExpectation === true ||
+                    (dbv.matchesExpectation === undefined &&
+                      ['DELETED_FROM_DB', 'ADDED_TO_DB', 'CREATED_IN_DB', 'MODIFIED_IN_DB'].includes(dbv.verdict));
+                  const isUnverified = !isPending && !dbv.verified;
+                  const badgeClass = isPending
+                    ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30 animate-pulse'
+                    : isUnverified
+                    ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                    : isSuccessVerdict
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                    : 'bg-rose-500/15 text-rose-300 border-rose-500/30';
+                  const borderClass = isPending
+                    ? 'border-cyan-500/30 bg-cyan-950/10'
+                    : isUnverified
+                    ? 'border-amber-500/30 bg-amber-950/10'
+                    : isSuccessVerdict
+                    ? 'border-emerald-500/30 bg-emerald-950/10'
+                    : 'border-rose-500/30 bg-rose-950/10';
+
+                  const formatOutcome = (o?: string | null) => {
+                    if (!o) return 'N/A';
+                    if (o === 'added') return 'Added to DB';
+                    if (o === 'deleted') return 'Deleted from DB';
+                    if (o === 'modified') return 'Modified in DB';
+                    if (o === 'unchanged') return 'Left Unchanged';
+                    return o;
+                  };
+
+                  return (
+                    <div className={`p-3 rounded-lg border text-xs space-y-2 ${borderClass}`}>
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[10px] uppercase font-semibold text-[#94A3B8] tracking-wider">
+                            Realtime Database Verification (Before vs After)
+                          </span>
+                          {dbv.dbLabel && (
+                            <span className="px-1.5 py-0.5 rounded bg-[#0C111C] border border-[#1E293B] text-[10px] font-mono text-[#00D4FF]">
+                              {dbv.dbLabel}
+                            </span>
+                          )}
+                        </div>
+                        <span className={`px-2 py-0.5 rounded border text-[10px] font-semibold uppercase tracking-wide ${badgeClass}`}>
+                          {isPending
+                            ? 'CHECKING LIVE DB...'
+                            : String(dbv.verdict || (dbv.verified ? 'VERIFIED' : 'UNVERIFIED')).replace(/_/g, ' ')}
+                        </span>
+                      </div>
+
+                      {(dbv.verified || isPending) && (
+                        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px]">
+                          <div className="bg-[#0C111C] border border-[#1E293B] rounded px-2 py-1.5">
+                            <span className="text-[#64748B] block text-[10px]">
+                              {dbv.targetKind === 'table' ? 'Table' : dbv.targetKind === 'key_prefix' ? 'Key Prefix' : dbv.targetKind === 'endpoint' ? 'Persistence API' : 'Collection'}
+                            </span>
+                            <span className="font-mono text-[#E2E8F0]">{dbv.collection || 'unknown'}</span>
+                          </div>
+                          <div className="bg-[#0C111C] border border-[#1E293B] rounded px-2 py-1.5">
+                            <span className="text-[#64748B] block text-[10px]">Target Query</span>
+                            <span className="font-mono text-[#E2E8F0]">
+                              {dbv.field}: &quot;{dbv.value}&quot;
+                            </span>
+                          </div>
+                          <div className="bg-[#0C111C] border border-[#1E293B] rounded px-2 py-1.5">
+                            <span className="text-[#64748B] block text-[10px]">Before Execution</span>
+                            <span className="font-mono text-[#E2E8F0]">
+                              {dbv.beforeCount ?? 0} match{dbv.beforeCount === 1 ? '' : 'es'}
+                              {dbv.autoSeeded ? ' (auto-seeded)' : ''}
+                            </span>
+                          </div>
+                          <div className="bg-[#0C111C] border border-[#1E293B] rounded px-2 py-1.5">
+                            <span className="text-[#64748B] block text-[10px]">After Execution</span>
+                            <span className="font-mono text-[#E2E8F0]">
+                              {isPending ? 'Executing...' : `${dbv.afterCount ?? 0} match${dbv.afterCount === 1 ? '' : 'es'}`}
+                            </span>
+                          </div>
+                          <div className="bg-[#0C111C] border border-[#1E293B] rounded px-2 py-1.5">
+                            <span className="text-[#64748B] block text-[10px]">Test Case Check</span>
+                            <span className="font-mono text-[#E2E8F0]">
+                              {isPending
+                                ? `Expects: ${formatOutcome(dbv.expectedOutcome)}`
+                                : `${formatOutcome(dbv.actualOutcome)} (Exp: ${formatOutcome(dbv.expectedOutcome)})`}
+                            </span>
+                          </div>
+                        </div>
+                      )}
+
+                      {dbv.summary && (
+                        <div className="font-mono text-[11px] text-[#CBD5E1] bg-[#0C111C] px-2.5 py-2 rounded border border-[#1E293B]">
+                          {dbv.summary}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                {/* API Response Verification Panel */}
+                {(() => {
+                  const apiv = (currentResult as any).apiVerification;
+                  if (!apiv || !Array.isArray(apiv.checks) || apiv.checks.length === 0) return null;
+
+                  const allPassed = apiv.overallStatus === 'PASSED' || apiv.failedCount === 0;
+                  const borderClass = allPassed
+                    ? 'border-emerald-500/30 bg-emerald-950/10'
+                    : 'border-rose-500/30 bg-rose-950/10';
+                  const headerBadgeClass = allPassed
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                    : 'bg-rose-500/15 text-rose-300 border-rose-500/30';
+
+                  return (
+                    <div className={`p-3 rounded-lg border text-xs space-y-2 ${borderClass}`}>
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="text-[10px] uppercase font-semibold text-[#94A3B8] tracking-wider">
+                          API Response Verification ({apiv.passedCount}/{apiv.totalApisChecked} Verified)
+                        </span>
+                        <span className={`px-2 py-0.5 rounded border text-[10px] font-semibold uppercase tracking-wide ${headerBadgeClass}`}>
+                          {allPassed
+                            ? `ALL APIS OK (${apiv.passedCount}/${apiv.totalApisChecked})`
+                            : (apiv.primaryFailureLabel || apiv.primaryFailureCode || 'API FAILURE')}
+                        </span>
+                      </div>
+
+                      {apiv.summary && (
+                        <div className="font-mono text-[11px] text-[#CBD5E1] bg-[#0C111C] px-2.5 py-1.5 rounded border border-[#1E293B]">
+                          {apiv.summary}
+                        </div>
+                      )}
+
+                      <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
+                        {apiv.checks.map((chk: any, idx: number) => (
+                          <div
+                            key={`${chk.name}-${idx}`}
+                            className={`p-2 rounded border text-[11px] space-y-1 ${
+                              chk.ok
+                                ? 'bg-[#0C111C] border-[#1E293B]'
+                                : 'bg-rose-950/20 border-rose-500/30'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[9px] font-semibold uppercase ${
+                                    chk.ok
+                                      ? 'bg-emerald-500/15 text-emerald-300'
+                                      : 'bg-rose-500/20 text-rose-300'
+                                  }`}
+                                >
+                                  {chk.ok ? 'OK' : (chk.failureLabel || chk.failureCode || 'FAILED')}
+                                </span>
+                                <span className="font-mono text-[#E2E8F0] truncate">
+                                  {chk.name}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-2 text-[10px] font-mono text-[#94A3B8] shrink-0">
+                                <span>{chk.httpStatus ? `HTTP ${chk.httpStatus}` : 'No HTTP response'}</span>
+                                {typeof chk.latencyMs === 'number' && <span>• {chk.latencyMs}ms</span>}
+                              </div>
+                            </div>
+
+                            {chk.reason && (
+                              <div className={`font-mono text-[10px] break-words ${chk.ok ? 'text-[#94A3B8]' : 'text-rose-200'}`}>
+                                {chk.reason}
+                              </div>
+                            )}
+
+                            {!chk.ok && chk.responseSnippet && (
+                              <div className="font-mono text-[10px] text-[#CBD5E1] bg-[#070A12] px-2 py-1 rounded border border-[#1E293B] break-words">
+                                {chk.responseSnippet}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {/* Live Sandbox Logs & Step Terminal */}
                 <div className="space-y-2">
@@ -921,8 +1292,8 @@ export const TestRunPage: React.FC<TestRunPageProps> = ({
                   </div>
                 </div>
 
-                {/* Infrastructure / Runtime Configuration Error Diagnostic Panel */}
-                {(currentResult.status === 'INFRA_ERROR' || currentResult.errorCode || currentResult.failureAnalysis?.diagnostics) && (
+                {/* Infrastructure / Runtime Configuration Error Diagnostic Panel (NEVER render on BEHAVIORAL_FAILURE) */}
+                {['INFRA_ERROR', 'INFRASTRUCTURE_ERROR', 'RUNTIME_CONFIGURATION_ERROR', 'ENTRY_POINT_NOT_FOUND', 'AGENT_STARTUP_FAILURE', 'SANDBOX_UNAVAILABLE', 'CONFIGURATION_ERROR'].includes(String(currentResult.status || '').toUpperCase()) && (
                   <div className="p-3.5 rounded-xl bg-[#FB4D6A]/5 border border-[#FB4D6A]/30 text-xs space-y-2">
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-semibold text-[#FB4D6A] flex items-center gap-1.5">
@@ -981,14 +1352,27 @@ export const TestRunPage: React.FC<TestRunPageProps> = ({
           </p>
         </div>
 
-        <button
-          onClick={handleRunTest}
-          disabled={isExecuting}
-          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#00D4FF] hover:bg-[#00D4FF]/90 text-[#070A12] text-xs font-semibold shadow-sm transition-all self-start sm:self-auto"
-        >
-          <Play className="h-3.5 w-3.5 fill-current" />
-          <span>+ Run Evaluation</span>
-        </button>
+        <div className="flex items-center gap-2 self-start sm:self-auto">
+          <select
+            aria-label="Testing mode"
+            value={testingMode}
+            onChange={(e) => setTestingMode(e.target.value as any)}
+            className="bg-[#0C111C] border border-[#202B40] rounded-lg py-1.5 px-2.5 text-xs font-medium text-[#F5F7FF] focus:outline-none cursor-pointer"
+          >
+            <option value="ai_generated">AI-Generated Tests</option>
+            <option value="custom">Custom Tests</option>
+            <option value="combined">Combined Testing</option>
+          </select>
+
+          <button
+            onClick={handleRunTest}
+            disabled={isExecuting}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#00D4FF] hover:bg-[#00D4FF]/90 text-[#070A12] text-xs font-semibold shadow-sm transition-all"
+          >
+            <Play className="h-3.5 w-3.5 fill-current" />
+            <span>+ Run Evaluation</span>
+          </button>
+        </div>
       </div>
 
       {/* Filter Row */}
@@ -1060,8 +1444,8 @@ export const TestRunPage: React.FC<TestRunPageProps> = ({
         />
         <MetricCard
           title="Pass Rate"
-          value={`${overallPassRate}%`}
-          subtext="Overall benchmark rate"
+          value={overallPassRate === null ? 'N/A' : `${overallPassRate}%`}
+          subtext={overallPassRate === null ? 'No valid behavioral runs' : 'Overall behavioral pass rate'}
           icon={Clock}
           iconColor="text-[#00D4FF]"
         />
@@ -1104,7 +1488,10 @@ export const TestRunPage: React.FC<TestRunPageProps> = ({
                 <tbody className="divide-y divide-[#202B40]/60 text-[#F5F7FF]">
                   {filteredRuns.map((r) => {
                     const scCount = r.totalScenarios || r.results?.length || 1;
-                    const passRate = r.reliabilityScore ?? 100;
+                    const isInfra = INFRA_RUN_STATUSES.has(String(r.status || '').toUpperCase());
+                    const passRate: number | null = isInfra || r.reliabilityScore === null || r.reliabilityScore === undefined
+                      ? null
+                      : r.reliabilityScore;
                     return (
                       <tr
                         key={r.id}
@@ -1125,9 +1512,13 @@ export const TestRunPage: React.FC<TestRunPageProps> = ({
                         </td>
                         <td className="py-3 px-4 font-mono text-[11px] text-[#94A3B8]">{scCount}</td>
                         <td className="py-3 px-4 font-mono text-[11px]">
-                          <span className={passRate >= 80 ? 'text-[#34D399]' : 'text-[#FB4D6A]'}>
-                            {passRate}%
-                          </span>
+                          {passRate === null ? (
+                            <span className="text-[#94A3B8]">N/A</span>
+                          ) : (
+                            <span className={passRate >= 80 ? 'text-[#34D399]' : 'text-[#FB4D6A]'}>
+                              {passRate}%
+                            </span>
+                          )}
                         </td>
                         <td className="py-3 px-4">
                           <StatusBadge status={r.status} size="xs" />

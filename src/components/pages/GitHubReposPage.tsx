@@ -18,7 +18,8 @@ import { apiFetch } from '../../api/client';
 import { NavPage } from '../layout/Sidebar';
 import { EmptyState } from '../common/EmptyState';
 import { StatusBadge } from '../common/Badge';
-import { DynamicConfigurationForm, DynamicConfigurationSchema } from '../common/DynamicConfigurationForm';
+import { DynamicConfigurationForm, DynamicConfigurationSchema, DynamicConfigSubmitMeta } from '../common/DynamicConfigurationForm';
+import { EMPTY_CONFIGURATION_SCHEMA, saveEnvToDatabase, saveEnvAndStartTesting } from '../../api/agentConfigAndTest';
 
 const GithubIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} fill="currentColor" viewBox="0 0 24 24">
@@ -72,6 +73,7 @@ interface ImportedProject {
 interface GitHubReposPageProps {
   onNavigate: (page: NavPage) => void;
   onSelectProject: (projectId: string) => void;
+  onSelectRun?: (runId: string) => void;
 }
 
 function formatRelativeTime(dateString: string): string {
@@ -95,6 +97,7 @@ function formatRelativeTime(dateString: string): string {
 export const GitHubReposPage: React.FC<GitHubReposPageProps> = ({
   onNavigate,
   onSelectProject,
+  onSelectRun,
 }) => {
   const [activeTab, setActiveTab] = useState<'provider' | 'public'>('provider');
 
@@ -135,6 +138,8 @@ export const GitHubReposPage: React.FC<GitHubReposPageProps> = ({
   const [projectName, setProjectName] = useState<string>('');
   const [pendingConfigSchema, setPendingConfigSchema] = useState<DynamicConfigurationSchema | null>(null);
   const [pendingConfigAgentId, setPendingConfigAgentId] = useState<string | null>(null);
+  const [pendingSavedEnv, setPendingSavedEnv] = useState<Record<string, any>>({});
+  const [configSubmitError, setConfigSubmitError] = useState<string | null>(null);
   const [isConfigModalOpen, setIsConfigModalOpen] = useState<boolean>(false);
   const [isSubmittingConfig, setIsSubmittingConfig] = useState<boolean>(false);
   const [selectedBranch, setSelectedBranch] = useState<string>('main');
@@ -525,10 +530,15 @@ export const GitHubReposPage: React.FC<GitHubReposPageProps> = ({
         window.dispatchEvent(new CustomEvent('sss_agents_changed', { detail: { agentId: newAgentId } }));
       }
 
-      // Check if dynamic configuration is required (Section 1 & 4)
-      if (data.requiresUserInput && data.configurationSchema && (data.configurationSchema.requirements || []).length > 0) {
+      await loadImportedProjects();
+
+      // Always open the Env Box when connecting a repo so user sees all required fields,
+      // can add custom env vars if desired, save to DB, and launch S3 testing.
+      if (newAgentId) {
         setPendingConfigAgentId(newAgentId);
-        setPendingConfigSchema(data.configurationSchema);
+        setPendingConfigSchema(data.configurationSchema || EMPTY_CONFIGURATION_SCHEMA);
+        setPendingSavedEnv(data.environment || {});
+        setConfigSubmitError(null);
         setIsConfigModalOpen(true);
         setIsConfiguring(false);
         return;
@@ -536,7 +546,6 @@ export const GitHubReposPage: React.FC<GitHubReposPageProps> = ({
 
       const connectedName = data.agent?.name || data.project?.name || selectedRepo.fullName;
       setImportSuccess(`Repository "${connectedName}" connected successfully!`);
-      await loadImportedProjects();
     } catch (err: any) {
       const msg = err.message || '';
       if (msg.includes('Failed to fetch') || msg.includes('NetworkError')) {
@@ -549,31 +558,65 @@ export const GitHubReposPage: React.FC<GitHubReposPageProps> = ({
     }
   };
 
-  const handleDynamicConfigSubmit = async (values: Record<string, any>) => {
+  const handleDynamicConfigSaveOnly = async (values: Record<string, any>, meta?: DynamicConfigSubmitMeta) => {
+    if (!pendingConfigAgentId) return;
+    setConfigSubmitError(null);
+    try {
+      const savedData = await saveEnvToDatabase({
+        agentId: pendingConfigAgentId,
+        values,
+        meta,
+      });
+      if (savedData.environment) {
+        setPendingSavedEnv(savedData.environment);
+      }
+      await loadImportedProjects();
+      window.dispatchEvent(new CustomEvent('sss_agents_changed', { detail: { agentId: pendingConfigAgentId } }));
+    } catch (err: any) {
+      setConfigSubmitError(err.message || 'Failed to save environment credentials.');
+      throw err;
+    }
+  };
+
+  const handleDynamicConfigSubmit = async (values: Record<string, any>, meta?: DynamicConfigSubmitMeta) => {
     if (!pendingConfigAgentId) return;
     setIsSubmittingConfig(true);
+    setConfigSubmitError(null);
+    const targetAgentId = pendingConfigAgentId;
+    const targetAgentName = selectedRepo?.fullName || projectName || undefined;
     try {
-      const res = await apiFetch(`/api/agents/${pendingConfigAgentId}/submit-configuration`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ configuration: values }),
+      const { testRunId, testError } = await saveEnvAndStartTesting({
+        agentId: targetAgentId,
+        agentName: targetAgentName,
+        values,
+        meta,
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.message || 'Failed to apply configuration.');
+
+      await loadImportedProjects();
+      onSelectProject(targetAgentId);
+      localStorage.setItem('sss_selected_agent', targetAgentId);
+      window.dispatchEvent(new CustomEvent('sss_agents_changed', { detail: { agentId: targetAgentId } }));
+
+      if (testError) {
+        setConfigSubmitError(`Environment credentials saved to database, but test run could not start: ${testError}`);
+        return;
       }
+
       setIsConfigModalOpen(false);
       setPendingConfigSchema(null);
       setPendingConfigAgentId(null);
+      setPendingSavedEnv({});
       setIsConfiguring(false);
       setSelectedRepo(null);
-      setImportSuccess(`Repository configured and sandbox initialized successfully!`);
-      await loadImportedProjects();
-      onSelectProject(pendingConfigAgentId);
-      localStorage.setItem('sss_selected_agent', pendingConfigAgentId);
-      window.dispatchEvent(new CustomEvent('sss_agents_changed', { detail: { agentId: pendingConfigAgentId } }));
+      setImportSuccess(`Environment saved to database and S3 testing started!`);
+
+      if (testRunId && onSelectRun) {
+        onSelectRun(testRunId);
+      } else {
+        onNavigate('runs');
+      }
     } catch (err: any) {
-      alert(err.message || 'Configuration submission failed.');
+      setConfigSubmitError(err.message || 'Configuration submission failed.');
     } finally {
       setIsSubmittingConfig(false);
     }
@@ -932,20 +975,32 @@ export const GitHubReposPage: React.FC<GitHubReposPageProps> = ({
 
         {/* Dynamic Requirement Configuration Form View (Section 5) */}
         {isConfigModalOpen && pendingConfigSchema && (
-          <DynamicConfigurationForm
-            key={pendingConfigAgentId || selectedRepo?.fullName || projectName || 'config-form'}
-            schema={pendingConfigSchema}
-            projectName={selectedRepo?.fullName || projectName || 'Repository'}
-            onSubmit={handleDynamicConfigSubmit}
-            onCancel={() => {
-              setIsConfigModalOpen(false);
-              setPendingConfigSchema(null);
-              setPendingConfigAgentId(null);
-              setIsConfiguring(false);
-              setSelectedRepo(null);
-            }}
-            isSubmitting={isSubmittingConfig}
-          />
+          <div className="space-y-3">
+            {configSubmitError && (
+              <div className="p-3 bg-[rgba(251,77,106,0.10)] border border-[rgba(251,77,106,0.25)] rounded-lg text-[#FB4D6A] text-xs flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                <span>{configSubmitError}</span>
+              </div>
+            )}
+            <DynamicConfigurationForm
+              key={pendingConfigAgentId || selectedRepo?.fullName || projectName || 'config-form'}
+              schema={pendingConfigSchema}
+              projectName={selectedRepo?.fullName || projectName || 'Repository'}
+              savedEnvironment={pendingSavedEnv}
+              onSaveOnly={handleDynamicConfigSaveOnly}
+              onSubmit={handleDynamicConfigSubmit}
+              onCancel={() => {
+                setIsConfigModalOpen(false);
+                setPendingConfigSchema(null);
+                setPendingConfigAgentId(null);
+                setPendingSavedEnv({});
+                setConfigSubmitError(null);
+                setIsConfiguring(false);
+                setSelectedRepo(null);
+              }}
+              isSubmitting={isSubmittingConfig}
+            />
+          </div>
         )}
 
         {/* Repository Configuration View */}
@@ -1148,44 +1203,44 @@ export const GitHubReposPage: React.FC<GitHubReposPageProps> = ({
                   </div>
 
                   <div className="flex items-center gap-2 self-end sm:self-auto">
-                    {proj.status === 'CONFIGURATION_REQUIRED' && (
-                      <button
-                        onClick={async () => {
-                          try {
-                            const res = await apiFetch(`/api/agents/${proj.id}/requirements`);
-                            if (res.ok) {
-                              const data = await res.json();
-                              if (data.schema) {
-                                setPendingConfigAgentId(proj.id);
-                                setPendingConfigSchema(data.schema);
-                                setSelectedRepo({
-                                  id: Number(proj.id) || Date.now(),
-                                  name: proj.repoName || proj.name,
-                                  fullName: proj.fullName,
-                                  owner: proj.owner,
-                                  isPrivate: proj.isPrivate,
-                                  description: '',
-                                  defaultBranch: proj.branch,
-                                  language: proj.language,
-                                  stars: 0,
-                                  updatedAt: proj.updatedAt || new Date().toISOString(),
-                                  htmlUrl: proj.repoUrl || '',
-                                });
-                                setProjectName(proj.fullName || proj.name);
-                                setIsConfigModalOpen(true);
-                                setIsConfiguring(false);
-                              }
-                            }
-                          } catch (e) {
-                            console.error('Failed to load requirements', e);
-                          }
-                        }}
-                        className="btn-primary py-1.5 px-3 text-xs inline-flex items-center gap-1.5"
-                      >
-                        <Sliders className="w-3.5 h-3.5" />
-                        <span>Configure</span>
-                      </button>
-                    )}
+                    <button
+                      onClick={async () => {
+                        try {
+                          const res = await apiFetch(`/api/agents/${proj.id}/requirements`);
+                          const data = res.ok ? await res.json() : {};
+                          setPendingConfigAgentId(proj.id);
+                          setPendingConfigSchema(data.schema || EMPTY_CONFIGURATION_SCHEMA);
+                          setPendingSavedEnv(data.savedEnvironment || {});
+                          setConfigSubmitError(null);
+                          setSelectedRepo({
+                            id: Number(proj.id) || Date.now(),
+                            name: proj.repoName || proj.name,
+                            fullName: proj.fullName,
+                            owner: proj.owner,
+                            isPrivate: proj.isPrivate,
+                            description: '',
+                            defaultBranch: proj.branch,
+                            language: proj.language,
+                            stars: 0,
+                            updatedAt: proj.updatedAt || new Date().toISOString(),
+                            htmlUrl: proj.repoUrl || '',
+                          });
+                          setProjectName(proj.fullName || proj.name);
+                          setIsConfigModalOpen(true);
+                          setIsConfiguring(false);
+                        } catch (e) {
+                          console.error('Failed to load requirements', e);
+                        }
+                      }}
+                      className={
+                        proj.status === 'CONFIGURATION_REQUIRED'
+                          ? 'btn-primary py-1.5 px-3 text-xs inline-flex items-center gap-1.5'
+                          : 'btn-secondary py-1.5 px-3 text-xs inline-flex items-center gap-1.5'
+                      }
+                    >
+                      <Sliders className="w-3.5 h-3.5" />
+                      <span>{proj.status === 'CONFIGURATION_REQUIRED' ? 'Configure Env' : 'Env & Test'}</span>
+                    </button>
                     <button
                       onClick={() => {
                         onSelectProject(proj.id);

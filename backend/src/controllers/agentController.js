@@ -1,10 +1,52 @@
 import path from 'path';
 import fs from 'fs';
-import { Agent, AgentVersion } from '../models/schema.js';
-import { isDatabaseConnected } from '../config/db.js';
+import { Agent, AgentVersion, TestScenario, FailedTestCase, CustomTestCase, TestRun, AgentDatabaseChange } from '../models/schema.js';
+import { isDatabaseConnected, connectDB } from '../config/db.js';
 import { AgentAnalyzer } from '../services/agentAnalyzer.js';
 import { RepoService } from '../services/repoService.js';
-import { ConfigurationRequirementDetector, SecureSecretVault } from '../services/sandbox/index.js';
+import { ConfigurationRequirementDetector, SecureSecretVault, DatabaseRollbackService, DynamicAuthService, IsolatedTestDatabaseService, AutoProvisionTestAccountService } from '../services/sandbox/index.js';
+import { invalidateServiceVerificationCache } from '../services/sandbox/externalServiceConnectivityService.js';
+import { invalidateScenarioCache } from './scenarioController.js';
+
+export function normalizeRepoUrl(url = '') {
+  return String(url || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\/+$/, '')
+    .replace(/\.git$/i, '')
+    .replace(/\/+$/, '');
+}
+
+function purgeAndSyncAgentCaches(agent, finalEnv = null, extraIds = [], userId = null) {
+  const keys = new Set([
+    agent?.id,
+    agent?.agentId,
+    agent?._id?.toString?.(),
+    agent?.name,
+    agent?.fullName,
+    agent?.repoUrl,
+    agent?.workspaceId,
+    ...extraIds,
+  ].filter(Boolean).map(String));
+
+  for (const k of keys) {
+    SecureSecretVault.purgeSecrets(k);
+    invalidateServiceVerificationCache(k);
+    DynamicAuthService.invalidateSessions(k);
+  }
+
+  const canonicalId = String(agent?.id || agent?._id || '');
+  if (finalEnv && canonicalId) {
+    if (Object.keys(finalEnv).length > 0) {
+      SecureSecretVault.storeSecrets(canonicalId, finalEnv);
+    }
+  }
+
+  invalidateAgentCache(userId || agent?.userId || null);
+  try {
+    invalidateScenarioCache();
+  } catch { /* ignore */ }
+}
 
 // In-memory registry of onboarded agents & active onboarding jobs
 export const onboardedAgentsRegistry = new Map();
@@ -32,7 +74,7 @@ export const AgentController = {
    * 6. Marks agent READY for sandbox testing
    */
   async onboardGitHubAgent(req, res) {
-    const { repoUrl, branch, installDependencies, runBuild, environment } = req.body || {};
+    const { repoUrl, branch, installDependencies, runBuild, environment, allowDuplicate = false, createSeparateAgent = false } = req.body || {};
 
     // 1. Validation
     const validation = RepoService.validateGitHubUrl(repoUrl);
@@ -64,27 +106,60 @@ export const AgentController = {
 
     let cloneResult = null;
     let agentId = null;
+    let reusedExisting = false;
+    let preservedEnv = {};
 
     try {
-      // Step 1: REGISTERED
+      // Step 1: Check for existing active agent for the same user + repo + branch (prevent accidental duplicates)
       let agentDoc = null;
+      const targetBranch = effectiveBranch || 'main';
+      const normalizedCleanUrl = normalizeRepoUrl(cleanUrl);
       if (isDatabaseConnected()) {
         try {
-          agentDoc = await Agent.create({
-            name: `${owner}/${repoName}`,
-            description: `Public GitHub Agent repository: ${owner}/${repoName}`,
-            domain: 'General',
-            repoUrl: cleanUrl,
-            branch: effectiveBranch || 'main',
-            source: 'GitHub',
-            agentType: 'repository',
-            isTrustedFixture: false,
-            status: 'CLONING',
-            onboardingLogs,
-            userId: req.user.userId,
-          });
-          agentId = agentDoc._id.toString();
-          invalidateAgentCache(req.user.userId);
+          if (!allowDuplicate && !createSeparateAgent) {
+            const candidates = await Agent.find({
+              userId: req.user.userId,
+              isArchived: { $ne: true },
+              branch: targetBranch,
+            }).sort({ updatedAt: -1 });
+            agentDoc = candidates.find(c => normalizeRepoUrl(c.repoUrl) === normalizedCleanUrl) || null;
+          }
+          if (agentDoc) {
+            reusedExisting = true;
+            preservedEnv = {
+              ...(agentDoc.manifest?.environment || {}),
+              ...(agentDoc.environment || {}),
+            };
+            agentDoc.status = 'CLONING';
+            agentDoc.onboardingLogs = onboardingLogs;
+            if (environment && Object.keys(environment).length > 0) {
+              preservedEnv = { ...preservedEnv, ...environment };
+              agentDoc.environment = preservedEnv;
+              agentDoc.markModified('environment');
+            }
+            await agentDoc.save();
+            agentId = agentDoc._id.toString();
+            appendLog(`[GitHub] Reusing existing agent record (${agentId}) to prevent duplicate creation`);
+            invalidateAgentCache(req.user.userId);
+          } else {
+            agentDoc = await Agent.create({
+              name: `${owner}/${repoName}`,
+              description: `Public GitHub Agent repository: ${owner}/${repoName}`,
+              domain: 'General',
+              repoUrl: cleanUrl,
+              branch: targetBranch,
+              source: 'GitHub',
+              agentType: 'repository',
+              isTrustedFixture: false,
+              status: 'CLONING',
+              environment: environment || {},
+              onboardingLogs,
+              userId: req.user.userId,
+              isArchived: false,
+            });
+            agentId = agentDoc._id.toString();
+            invalidateAgentCache(req.user.userId);
+          }
         } catch { /* proceed with in-memory if DB fails */ }
       }
 
@@ -143,9 +218,10 @@ export const AgentController = {
       }
 
       // Step 6: Dynamic Configuration Requirement Analysis (Section 1)
+      const effectiveEnv = { ...preservedEnv, ...(environment || {}) };
       appendLog(`[Configuration] Running dynamic requirement detector`);
       const configSchema = await ConfigurationRequirementDetector.detectRequirements(cloneResult.targetDir, {
-        existingEnv: environment || {},
+        existingEnv: effectiveEnv,
       });
       manifest.configurationSchema = configSchema;
 
@@ -161,14 +237,14 @@ export const AgentController = {
 
       const finalStatus = manifest.status;
 
-      // Store in memory
+      // Store in memory (preserve existing credentials on reconnect/refresh)
       const agentRecord = {
         id: agentId,
         agentId,
         userId: req.user.userId,
-        name: `${owner}/${repoName}`,
-        description: `Public GitHub Agent (${manifest.language} / ${manifest.framework})`,
-        domain: manifest.framework || 'General',
+        name: reusedExisting && agentDoc?.name ? agentDoc.name : `${owner}/${repoName}`,
+        description: reusedExisting && agentDoc?.description ? agentDoc.description : `Public GitHub Agent (${manifest.language} / ${manifest.framework})`,
+        domain: reusedExisting && agentDoc?.domain && agentDoc.domain !== 'General' ? agentDoc.domain : (manifest.framework || 'General'),
         repoUrl: cleanUrl,
         branch: cloneResult.branch,
         runtime: manifest.runtime,
@@ -182,14 +258,14 @@ export const AgentController = {
         workingDirectory: cloneResult.targetDir,
         manifest,
         status: finalStatus,
-        environment: environment || {},
+        environment: effectiveEnv,
         missingVariables: manifest.missingVariables || [],
         envRequirements: manifest.envRequirements || [],
         source: 'GitHub',
         agentType: 'repository',
         isTrustedFixture: false,
         onboardingLogs,
-        createdAt: new Date().toISOString(),
+        createdAt: agentDoc?.createdAt ? new Date(agentDoc.createdAt).toISOString() : new Date().toISOString(),
       };
 
       onboardedAgentsRegistry.set(agentId, agentRecord);
@@ -215,26 +291,33 @@ export const AgentController = {
           agentDoc.workspaceDir = cloneResult.targetDir;
           agentDoc.workspaceId = cloneResult.workspaceId;
           agentDoc.status = finalStatus;
+          agentDoc.environment = effectiveEnv;
+          manifest.environment = effectiveEnv;
           agentDoc.manifest = manifest;
           agentDoc.onboardingLogs = onboardingLogs;
+          agentDoc.markModified('environment');
+          agentDoc.markModified('manifest');
           await agentDoc.save();
 
-          await AgentVersion.create({
-            agentId: agentDoc._id,
-            version: 'v1.0',
-            systemPrompt: `Autonomous agent from repository ${cleanUrl}. Execute tasks reliably and safely according to detected capabilities.`,
-            tools: manifest.detectedTools,
-            manifest,
-          });
+          if (!reusedExisting) {
+            await AgentVersion.create({
+              agentId: agentDoc._id,
+              version: 'v1.0',
+              systemPrompt: `Autonomous agent from repository ${cleanUrl}. Execute tasks reliably and safely according to detected capabilities.`,
+              tools: manifest.detectedTools,
+              manifest,
+            });
+          }
         } catch (dbErr) {
           console.warn('[agentController] Could not persist AgentVersion to MongoDB:', dbErr.message);
         }
       }
 
-      invalidateAgentCache(req.user?.userId);
-      return res.status(201).json({
+      purgeAndSyncAgentCaches(agentRecord, effectiveEnv, [agentId], req.user?.userId);
+      return res.status(reusedExisting ? 200 : 201).json({
         agentId,
         jobId,
+        reusedExisting,
         status: finalStatus,
         requiresUserInput: Boolean(configSchema?.requiresUserInput),
         configurationSchema: configSchema,
@@ -272,8 +355,10 @@ export const AgentController = {
         manifest,
         onboardingLogs,
         message: finalStatus === 'CONFIGURATION_REQUIRED'
-          ? `Agent onboarded but requires configuration: missing [${(manifest.missingVariables || []).join(', ')}]`
-          : 'Public GitHub repository onboarded successfully and ready for reliability testing.',
+          ? `Agent ${reusedExisting ? 'refreshed' : 'onboarded'} but requires configuration: missing [${(manifest.missingVariables || []).join(', ')}]`
+          : reusedExisting
+            ? 'Existing repository agent refreshed without creating a duplicate.'
+            : 'Public GitHub repository onboarded successfully and ready for reliability testing.',
       });
     } catch (err) {
       console.error('[agentController] Onboarding error for', cleanUrl, ':', err.message);
@@ -440,6 +525,8 @@ export const AgentController = {
       agentType: ag.agentType || 'repository',
       source: ag.source || 'GitHub',
       status: ag.status || 'READY',
+      environment: ag.environment || ag.manifest?.environment || {},
+      configuredEnvKeys: Object.keys(ag.environment || ag.manifest?.environment || {}),
       missingVariables: ag.manifest?.missingVariables || ag.missingVariables || [],
       envRequirements: ag.manifest?.envRequirements || ag.envRequirements || [],
       createdAt: ag.createdAt,
@@ -456,10 +543,14 @@ export const AgentController = {
     }
 
     try {
+      const includeArchived = String(req.query?.includeArchived || '').toLowerCase() === 'true';
       const userFilter = req.user?.userId
         ? { $or: [{ userId: req.user.userId }, { userId: null }, { userId: { $exists: false } }] }
         : {};
-      let agents = await Agent.find(userFilter).sort({ createdAt: -1 }).lean();
+      const queryFilter = includeArchived
+        ? userFilter
+        : { ...userFilter, isArchived: { $ne: true } };
+      let agents = await Agent.find(queryFilter).sort({ createdAt: -1 }).lean();
 
       // Batch query all versions in 1 trip instead of N trips
       const agentIds = agents.map(ag => ag._id);
@@ -517,6 +608,8 @@ export const AgentController = {
           commitMessage: ag.commitMessage || '',
           language: ag.language || ag.domain || '',
           isPrivate: !!ag.isPrivate,
+          environment: ag.environment || manifest.environment || {},
+          configuredEnvKeys: Object.keys(ag.environment || manifest.environment || {}),
           missingVariables: manifest.missingVariables || ag.manifest?.missingVariables || [],
           envRequirements: manifest.envRequirements || ag.manifest?.envRequirements || [],
           systemPrompt: latest.systemPrompt || '',
@@ -750,6 +843,7 @@ export const AgentController = {
     try {
       const { id } = req.params;
       const suppliedEnv = req.body.environment || req.body.env || {};
+      const removedKeys = Array.isArray(req.body.removedKeys) ? req.body.removedKeys : [];
 
       let agent = onboardedAgentsRegistry.get(id);
       if (agent && agent.userId && agent.userId !== req.user.userId) {
@@ -758,13 +852,23 @@ export const AgentController = {
       
       let dbAgent = null;
 
+      if (!isDatabaseConnected()) {
+        await connectDB().catch(() => false);
+      }
+
       if (isDatabaseConnected()) {
         try {
-          if (id.match(/^[0-9a-fA-F]{24}$/)) {
-            dbAgent = await Agent.findOne({ _id: id, userId: req.user.userId });
+          const ownerFilter = req.user?.userId
+            ? { $or: [{ userId: req.user.userId }, { userId: null }, { userId: { $exists: false } }] }
+            : {};
+          if (/^[0-9a-fA-F]{24}$/.test(id)) {
+            dbAgent = await Agent.findOne({ _id: id, ...ownerFilter });
+            if (!dbAgent) {
+              dbAgent = await Agent.findById(id);
+            }
           }
           if (!dbAgent) {
-            dbAgent = await Agent.findOne({ name: id, userId: req.user.userId });
+            dbAgent = await Agent.findOne({ $or: [{ name: id }, { fullName: id }], ...ownerFilter });
           }
         } catch {}
       }
@@ -776,7 +880,10 @@ export const AgentController = {
           status: dbAgent.status,
           workspaceDir: dbAgent.workspaceDir,
           manifest: dbAgent.manifest || {},
-          environment: {},
+          environment: {
+            ...(dbAgent.manifest?.environment || {}),
+            ...(dbAgent.environment || {}),
+          },
         };
       }
 
@@ -784,7 +891,19 @@ export const AgentController = {
         return res.status(404).json({ error: 'AGENT_NOT_FOUND', message: `Agent with ID "${id}" was not found.` });
       }
 
-      agent.environment = { ...(agent.environment || {}), ...suppliedEnv };
+      const nextEnv = {
+        ...(dbAgent?.manifest?.environment || {}),
+        ...(dbAgent?.environment || {}),
+        ...(agent.environment || {}),
+        ...suppliedEnv,
+      };
+      for (const rk of removedKeys) {
+        delete nextEnv[rk];
+      }
+      agent.environment = nextEnv;
+
+      // Sync vault & invalidate all stale credential/connectivity/scenario caches
+      purgeAndSyncAgentCaches(agent, nextEnv, [id, dbAgent?._id?.toString?.()], req.user?.userId || agent.userId);
 
       // Re-evaluate missing variables against envRequirements
       const envRequirements = agent.manifest?.envRequirements || [];
@@ -798,6 +917,7 @@ export const AgentController = {
       }
 
       agent.manifest = agent.manifest || {};
+      agent.manifest.environment = nextEnv;
       agent.manifest.missingVariables = updatedMissing;
       agent.missingVariables = updatedMissing;
 
@@ -815,12 +935,26 @@ export const AgentController = {
       if (agent.repoUrl) onboardedAgentsRegistry.set(agent.repoUrl, agent);
       if (agent.workspaceId) onboardedAgentsRegistry.set(agent.workspaceId, agent);
 
-      // Update MongoDB Atlas if connected
-      if (dbAgent) {
-        dbAgent.status = agent.status;
-        dbAgent.manifest = agent.manifest;
-        await dbAgent.save().catch(() => null);
+      // Update MongoDB Atlas atomically if connected
+      if (isDatabaseConnected() && dbAgent?._id) {
+        const savedDoc = await Agent.findByIdAndUpdate(
+          dbAgent._id,
+          {
+            $set: {
+              status: agent.status,
+              analysisStatus: agent.status,
+              environment: nextEnv,
+              manifest: agent.manifest,
+            },
+          },
+          { new: true }
+        );
+        if (!savedDoc) {
+          throw new Error('Failed to persist environment variables to MongoDB.');
+        }
       }
+
+      invalidateAgentCache(req.user?.userId);
 
       // Safe logging: log variable names ONLY, never secret values!
       const suppliedNames = Object.keys(suppliedEnv);
@@ -831,10 +965,13 @@ export const AgentController = {
         status: agent.status,
         missingVariables: agent.missingVariables,
         envRequirements: agent.manifest?.envRequirements || [],
+        configuredEnvKeys: Object.keys(nextEnv),
+        environment: nextEnv,
         agent: {
           id: agent.id,
           name: agent.name,
           status: agent.status,
+          environment: nextEnv,
           missingVariables: agent.missingVariables,
           envRequirements: agent.manifest?.envRequirements || [],
         },
@@ -847,27 +984,50 @@ export const AgentController = {
 
   /**
    * POST /api/agents/:id/submit-configuration
-   * Validates and injects user-supplied configuration into the isolated execution sandbox.
+   * Validates and injects user-supplied configuration (detected + custom env vars)
+   * into the database and isolated execution sandbox.
    */
   async submitConfiguration(req, res) {
     try {
       const { id } = req.params;
-      const { configuration = {}, mockServices = false } = req.body || {};
+      const {
+        configuration = {},
+        customEnv = {},
+        removedKeys = [],
+        mockServices = false,
+      } = req.body || {};
 
       let agent = onboardedAgentsRegistry.get(id);
       let agentDoc = null;
-      if (!agent && isDatabaseConnected()) {
-        agentDoc = await Agent.findById(id).lean();
-        if (agentDoc) {
-          agent = {
-            id: agentDoc._id.toString(),
-            agentId: agentDoc._id.toString(),
-            workspaceDir: agentDoc.workspaceDir,
-            manifest: agentDoc.manifest || {},
-            userId: agentDoc.userId,
-            name: agentDoc.name,
-          };
-        }
+      if (!isDatabaseConnected()) {
+        await connectDB().catch(() => false);
+      }
+      if (isDatabaseConnected()) {
+        try {
+          if (/^[0-9a-fA-F]{24}$/.test(id)) {
+            agentDoc = await Agent.findById(id);
+          }
+          if (!agentDoc) {
+            agentDoc = await Agent.findOne({ $or: [{ name: id }, { fullName: id }] });
+          }
+        } catch { /* ignore */ }
+      }
+
+      if (!agent && agentDoc) {
+        agent = {
+          id: agentDoc._id.toString(),
+          agentId: agentDoc._id.toString(),
+          workspaceDir: agentDoc.workspaceDir,
+          manifest: agentDoc.manifest || {},
+          environment: {
+            ...(agentDoc.manifest?.environment || {}),
+            ...(agentDoc.environment || {}),
+          },
+          userId: agentDoc.userId,
+          name: agentDoc.name,
+          repoUrl: agentDoc.repoUrl,
+          workspaceId: agentDoc.workspaceId,
+        };
       }
 
       if (!agent) {
@@ -877,49 +1037,105 @@ export const AgentController = {
       const workspaceDir = agent.workspaceDir || agent.manifest?.workspaceDir;
       let schema = agent.manifest?.configurationSchema;
 
+      const existingEnv = {
+        ...(agentDoc?.manifest?.environment || {}),
+        ...(agentDoc?.environment || {}),
+        ...(agent.manifest?.environment || {}),
+        ...(agent.environment || {}),
+        ...SecureSecretVault.getSecrets(agent.id || id),
+      };
+
       if (!schema && workspaceDir && fs.existsSync(workspaceDir)) {
-        schema = await ConfigurationRequirementDetector.detectRequirements(workspaceDir);
+        schema = await ConfigurationRequirementDetector.detectRequirements(workspaceDir, { existingEnv });
       }
 
-      // Validate configuration using SecureSecretVault
-      const validation = SecureSecretVault.validate(configuration, schema || { requirements: [] });
+      const mergedInput = {
+        ...existingEnv,
+        ...configuration,
+        ...customEnv,
+      };
+      for (const rk of Array.isArray(removedKeys) ? removedKeys : []) {
+        delete mergedInput[rk];
+      }
+
+      // Validate configuration using SecureSecretVault (preserves both schema fields and custom env vars)
+      const validation = SecureSecretVault.validate(mergedInput, schema || { requirements: [] });
       if (!validation.isValid) {
+        const errorDetails = Object.entries(validation.errors || {})
+          .map(([k, msg]) => `${k}: ${msg}`)
+          .join(' | ');
         return res.status(400).json({
           error: 'CONFIGURATION_VALIDATION_FAILED',
-          message: 'One or more required fields are missing or invalid.',
+          message: errorDetails
+            ? `Validation failed — ${errorDetails}`
+            : 'One or more required fields are missing or invalid.',
           errors: validation.errors,
         });
       }
 
-      // Store execution-scoped secrets securely in vault
-      SecureSecretVault.storeSecrets(id, validation.sanitized);
-
-      // Update agent status in memory and database
-      agent.status = 'READY';
-      if (agent.manifest) {
-        agent.manifest.status = 'READY';
-        agent.manifest.missingVariables = [];
-        agent.manifest.environment = { ...(agent.manifest.environment || {}), ...validation.sanitized };
+      const finalEnv = { ...validation.sanitized };
+      for (const rk of Array.isArray(removedKeys) ? removedKeys : []) {
+        delete finalEnv[rk];
       }
-      onboardedAgentsRegistry.set(id, agent);
+
+      // Store execution-scoped secrets securely in vault & purge all stale alias/verification caches
+      const canonicalId = String(agent.id || id);
+      purgeAndSyncAgentCaches(agent, finalEnv, [id, canonicalId, agentDoc?._id?.toString?.()], req.user?.userId || agent.userId);
+
+      const requirementKeys = new Set((schema?.requirements || []).map(r => r.key));
+      const customEnvKeys = Object.keys(finalEnv).filter(k => !requirementKeys.has(k));
+
+      // Update agent status and environment in memory and MongoDB
+      agent.status = 'READY';
+      agent.environment = finalEnv;
+      agent.missingVariables = [];
+      agent.manifest = agent.manifest || {};
+      agent.manifest.status = 'READY';
+      agent.manifest.missingVariables = [];
+      agent.manifest.environment = finalEnv;
+      agent.manifest.customEnvKeys = customEnvKeys;
+
+      onboardedAgentsRegistry.set(canonicalId, agent);
+      if (id !== canonicalId) onboardedAgentsRegistry.set(id, agent);
+      if (agent.name) onboardedAgentsRegistry.set(agent.name, agent);
+      if (agent.repoUrl) onboardedAgentsRegistry.set(agent.repoUrl, agent);
+      if (agent.workspaceId) onboardedAgentsRegistry.set(agent.workspaceId, agent);
 
       if (isDatabaseConnected()) {
-        await Agent.findByIdAndUpdate(id, {
-          status: 'READY',
-          'manifest.status': 'READY',
-          'manifest.missingVariables': [],
-        });
+        const targetDbId = agentDoc?._id || (/^[0-9a-fA-F]{24}$/.test(canonicalId) ? canonicalId : null);
+        if (targetDbId) {
+          const updatedDoc = await Agent.findByIdAndUpdate(
+            targetDbId,
+            {
+              $set: {
+                status: 'READY',
+                analysisStatus: 'READY',
+                environment: finalEnv,
+                manifest: agent.manifest,
+              },
+            },
+            { new: true }
+          );
+          if (!updatedDoc) {
+            throw new Error('Failed to persist configuration to MongoDB.');
+          }
+        }
       }
 
+      invalidateAgentCache(req.user?.userId || agent.userId);
+
       // Safe logging without secrets
-      const safeKeys = Object.keys(validation.sanitized);
-      console.log(`[AgentController] Injected validated configuration for ${agent.name || id}: [${safeKeys.join(', ')}] -> status: READY`);
+      const safeKeys = Object.keys(finalEnv);
+      console.log(`[AgentController] Saved and injected validated configuration for ${agent.name || id}: [${safeKeys.join(', ')}] -> status: READY`);
 
       return res.json({
         success: true,
         status: 'READY',
-        message: 'Configuration validated and injected into sandbox session.',
+        message: 'Configuration saved to database and injected into sandbox session.',
         missingRequired: [],
+        environmentKeys: safeKeys,
+        customEnvKeys,
+        environment: finalEnv,
       });
     } catch (err) {
       console.error('[AgentController.submitConfiguration]', err);
@@ -929,41 +1145,73 @@ export const AgentController = {
 
   /**
    * GET /api/agents/:id/requirements
-   * Returns dynamic requirement schema for an onboarded agent.
+   * Returns dynamic requirement schema + saved DB environment for an onboarded agent.
    */
   async getRequirements(req, res) {
     try {
       const { id } = req.params;
       let agent = onboardedAgentsRegistry.get(id);
-      if (!agent && isDatabaseConnected()) {
-        const doc = await Agent.findById(id).lean();
-        if (doc) agent = { ...doc, id: doc._id.toString() };
+      let dbDoc = null;
+      if (isDatabaseConnected()) {
+        try {
+          if (/^[0-9a-fA-F]{24}$/.test(id)) {
+            dbDoc = await Agent.findById(id).lean();
+          }
+          if (!dbDoc) {
+            dbDoc = await Agent.findOne({ name: id }).lean();
+          }
+        } catch { /* ignore */ }
+      }
+      if (!agent && dbDoc) {
+        agent = { ...dbDoc, id: dbDoc._id.toString() };
       }
       if (!agent) {
         return res.status(404).json({ error: 'AGENT_NOT_FOUND', message: `Agent with id ${id} not found.` });
       }
 
+      const savedEnvironment = {
+        ...(dbDoc?.manifest?.environment || {}),
+        ...(dbDoc?.environment || {}),
+        ...(agent.manifest?.environment || {}),
+        ...(agent.environment || {}),
+        ...SecureSecretVault.getSecrets(String(agent.id || id)),
+      };
+      if (Object.keys(savedEnvironment).length > 0) {
+        SecureSecretVault.storeSecrets(String(agent.id || id), savedEnvironment);
+      }
+
       const workspaceDir = agent.workspaceDir || agent.manifest?.workspaceDir;
       const cachedSchema = agent.manifest?.configurationSchema || agent.configurationSchema;
       if (!workspaceDir || !fs.existsSync(workspaceDir)) {
-        if (cachedSchema) {
-          return res.json({
-            success: true,
-            schema: cachedSchema,
-            requiresUserInput: Boolean(cachedSchema.requiresUserInput),
-          });
-        }
-        return res.status(400).json({ error: 'WORKSPACE_UNAVAILABLE', message: 'Agent workspace directory unavailable on host.' });
+        const fallbackSchema = cachedSchema || {
+          requiresUserInput: false,
+          totalDetected: 0,
+          requiredCount: 0,
+          optionalCount: 0,
+          requirements: [],
+          autoDetected: [],
+          mockableServices: [],
+          customEnv: savedEnvironment,
+        };
+        return res.json({
+          success: true,
+          schema: fallbackSchema,
+          requiresUserInput: Boolean(fallbackSchema.requiresUserInput),
+          savedEnvironment,
+          environmentKeys: Object.keys(savedEnvironment),
+        });
       }
 
       const schema = await ConfigurationRequirementDetector.detectRequirements(workspaceDir, {
-        existingEnv: SecureSecretVault.getSecrets(id),
+        existingEnv: savedEnvironment,
       });
 
       return res.json({
         success: true,
         schema,
         requiresUserInput: schema.requiresUserInput,
+        savedEnvironment,
+        environmentKeys: Object.keys(savedEnvironment),
       });
     } catch (err) {
       return res.status(500).json({ error: 'REQUIREMENTS_FAILED', message: err.message });
@@ -991,6 +1239,602 @@ export const AgentController = {
       });
     } catch (err) {
       return res.status(500).json({ error: 'ANALYZE_FAILED', message: err.message });
+    }
+  },
+
+  /**
+   * GET /api/agents/:id/database-changes
+   * Returns tracked SSS Agent database mutations + eligible rollback count for a specific connected repository.
+   */
+  async getDatabaseChanges(req, res) {
+    try {
+      const { id } = req.params;
+      const userId = req.user?.userId || req.user?._id || req.user?.id || null;
+
+      let dbDoc = null;
+      if (isDatabaseConnected()) {
+        const baseFilter = userId ? { userId } : {};
+        if (/^[0-9a-fA-F]{24}$/.test(id)) {
+          dbDoc = await Agent.findOne({ _id: id, ...baseFilter }).lean();
+        }
+        if (!dbDoc) {
+          dbDoc = await Agent.findOne({ $or: [{ name: id }, { fullName: id }], ...baseFilter }).lean();
+        }
+      }
+
+      const memAgent = onboardedAgentsRegistry.get(id);
+      const targetAgent = dbDoc || (memAgent && (!userId || String(memAgent.userId) === String(userId)) ? memAgent : null);
+      if (!targetAgent) {
+        return res.status(404).json({ error: 'AGENT_NOT_FOUND', message: `Connected repository with id "${id}" not found.` });
+      }
+
+      const summary = await DatabaseRollbackService.getTrackedChangesSummary(targetAgent, { userId });
+      return res.json({ success: true, ...summary });
+    } catch (err) {
+      console.error('[AgentController.getDatabaseChanges] Error:', err);
+      return res.status(500).json({ error: 'AUDIT_FETCH_FAILED', message: err.message });
+    }
+  },
+
+  /**
+   * POST /api/agents/:id/rollback-changes
+   * Reverts or deletes ONLY verified database modifications performed by SSS Agent for this repository
+   * inside a reverse-chronological database transaction with external conflict protection.
+   */
+  async rollbackDatabaseChanges(req, res) {
+    try {
+      const { id } = req.params;
+      const userId = req.user?.userId || req.user?._id || req.user?.id || null;
+
+      let dbDoc = null;
+      if (isDatabaseConnected()) {
+        const baseFilter = userId ? { userId } : {};
+        if (/^[0-9a-fA-F]{24}$/.test(id)) {
+          dbDoc = await Agent.findOne({ _id: id, ...baseFilter }).lean();
+        }
+        if (!dbDoc) {
+          dbDoc = await Agent.findOne({ $or: [{ name: id }, { fullName: id }], ...baseFilter }).lean();
+        }
+      }
+
+      const memAgent = onboardedAgentsRegistry.get(id);
+      const targetAgent = dbDoc || (memAgent && (!userId || String(memAgent.userId) === String(userId)) ? memAgent : null);
+      if (!targetAgent) {
+        return res.status(404).json({ error: 'AGENT_NOT_FOUND', message: `Connected repository with id "${id}" not found.` });
+      }
+
+      const result = await DatabaseRollbackService.rollbackAgentChanges(targetAgent, { userId });
+      if (!result.success) {
+        return res.status(409).json(result);
+      }
+
+      const updatedState = await DatabaseRollbackService.getTrackedChangesSummary(targetAgent, { userId }).catch(() => null);
+      return res.json({
+        ...result,
+        eligibleCount: updatedState?.eligibleCount ?? 0,
+        trackedState: updatedState,
+      });
+    } catch (err) {
+      console.error('[AgentController.rollbackDatabaseChanges] Error:', err);
+      return res.status(500).json({ success: false, error: 'ROLLBACK_FAILED', message: err.message });
+    }
+  },
+
+  /**
+   * GET /api/agents/duplicates
+   * Detects duplicate non-archived agent records sharing the same normalized repoUrl + branch.
+   * Flags both same-user duplicates and cross-account duplicates without deleting anything.
+   */
+  async findDuplicateAgents(req, res) {
+    if (!isDatabaseConnected()) {
+      return res.status(503).json({ error: 'DATABASE_UNAVAILABLE', message: 'MongoDB Atlas is disconnected.' });
+    }
+    try {
+      const currentUserId = req.user?.userId ? String(req.user.userId) : '';
+      const allActive = await Agent.find({ isArchived: { $ne: true } }).sort({ updatedAt: -1 }).lean();
+
+      const byRepo = new Map();
+      for (const ag of allActive) {
+        const normRepo = normalizeRepoUrl(ag.repoUrl || '');
+        if (!normRepo) continue;
+        const branch = String(ag.branch || 'main').trim().toLowerCase();
+        const key = `${normRepo}::${branch}`;
+        if (!byRepo.has(key)) byRepo.set(key, []);
+        byRepo.get(key).push(ag);
+      }
+
+      const duplicateGroups = [];
+      for (const [groupKey, groupAgents] of byRepo.entries()) {
+        if (groupAgents.length < 2) continue;
+        const [repoUrlNormalized, branch] = groupKey.split('::');
+        const userIds = Array.from(new Set(groupAgents.map(a => String(a.userId || 'unassigned'))));
+        const hasCurrentUser = currentUserId ? groupAgents.some(a => String(a.userId || '') === currentUserId) : true;
+        // Only expose groups that are either owned by the current user or include the current user's repo
+        // (never leak unrelated users' private agents)
+        const isSameRepoAsCurrentUser = currentUserId
+          ? groupAgents.some(a => String(a.userId || '') === currentUserId)
+          : true;
+        if (!isSameRepoAsCurrentUser && req.user?.role !== 'admin') continue;
+
+        const enriched = await Promise.all(groupAgents.map(async (ag) => {
+          const id = ag._id.toString();
+          const [scenarios, failed, custom, runs, auditLogs] = await Promise.all([
+            TestScenario.countDocuments({ agentId: id }).catch(() => 0),
+            FailedTestCase.countDocuments({ agentId: id }).catch(() => 0),
+            CustomTestCase.countDocuments({ agentId: id }).catch(() => 0),
+            TestRun.countDocuments({ agentId: id }).catch(() => 0),
+            AgentDatabaseChange.countDocuments({ agentId: id }).catch(() => 0),
+          ]);
+          const envObj = { ...(ag.manifest?.environment || {}), ...(ag.environment || {}) };
+          const envKeys = Object.keys(envObj).filter(k => envObj[k] !== undefined && envObj[k] !== null && String(envObj[k]).trim() !== '');
+          return {
+            id,
+            name: ag.name,
+            fullName: ag.fullName || ag.name,
+            repoUrl: ag.repoUrl,
+            branch: ag.branch || 'main',
+            userId: ag.userId ? String(ag.userId) : null,
+            isCurrentUser: currentUserId ? String(ag.userId || '') === currentUserId : false,
+            domain: ag.crux?.domain || ag.domain || 'General',
+            status: ag.status || 'READY',
+            commitHash: ag.commitHash || '',
+            endpointsCount: Array.isArray(ag.manifest?.detectedEndpoints) ? ag.manifest.detectedEndpoints.length : 0,
+            envKeysCount: envKeys.length,
+            hasMongoUri: envKeys.some(k => /MONGO/i.test(k)),
+            hasBrevoKey: envKeys.some(k => /BREVO/i.test(k)),
+            hasCloudinary: envKeys.some(k => /CLOUD/i.test(k)),
+            counts: { scenarios, failed, custom, runs, auditLogs },
+            createdAt: ag.createdAt,
+            updatedAt: ag.updatedAt,
+          };
+        }));
+
+        // Recommend the record with the most configured credentials (then most linked data)
+        const recommendedPrimary = [...enriched].sort((a, b) => {
+          const scoreA = (a.hasMongoUri ? 100 : 0) + (a.hasBrevoKey ? 30 : 0) + (a.hasCloudinary ? 20 : 0) + a.envKeysCount * 5 + a.counts.scenarios * 3 + a.counts.custom * 3 + a.counts.failed * 2 + a.counts.runs;
+          const scoreB = (b.hasMongoUri ? 100 : 0) + (b.hasBrevoKey ? 30 : 0) + (b.hasCloudinary ? 20 : 0) + b.envKeysCount * 5 + b.counts.scenarios * 3 + b.counts.custom * 3 + b.counts.failed * 2 + b.counts.runs;
+          return scoreB - scoreA;
+        })[0];
+
+        duplicateGroups.push({
+          groupKey,
+          repoUrl: repoUrlNormalized,
+          branch,
+          totalRecords: enriched.length,
+          distinctUsers: userIds.length,
+          scope: userIds.length > 1 ? 'cross_account_repo_match' : 'same_user_duplicate',
+          hasCurrentUser,
+          recommendedPrimaryId: recommendedPrimary?.id || null,
+          agents: enriched,
+        });
+      }
+
+      return res.json({
+        success: true,
+        duplicateGroupCount: duplicateGroups.length,
+        totalDuplicateRecords: duplicateGroups.reduce((acc, g) => acc + Math.max(0, g.totalRecords - 1), 0),
+        groups: duplicateGroups,
+      });
+    } catch (err) {
+      console.error('[AgentController.findDuplicateAgents] Error:', err);
+      return res.status(500).json({ error: 'DUPLICATE_SCAN_FAILED', message: err.message });
+    }
+  },
+
+  /**
+   * POST /api/agents/:targetId/merge
+   * Safely merges duplicate agent records into targetId with explicit user confirmation.
+   * Re-associates all scenarios, failed test cases, custom tests, runs, and audit logs.
+   * Soft-archives source agents instead of deleting them (zero data loss).
+   */
+  async mergeAgents(req, res) {
+    if (!isDatabaseConnected()) {
+      return res.status(503).json({ error: 'DATABASE_UNAVAILABLE', message: 'MongoDB Atlas is disconnected.' });
+    }
+    try {
+      const { targetId } = req.params;
+      const { sourceAgentIds = [], confirm = false, preferSourceEnv = false } = req.body || {};
+
+      if (!confirm) {
+        return res.status(400).json({
+          error: 'CONFIRMATION_REQUIRED',
+          message: 'Explicit confirmation (confirm: true) is required to merge duplicate agent records.',
+        });
+      }
+      if (!/^[0-9a-fA-F]{24}$/.test(targetId)) {
+        return res.status(400).json({ error: 'INVALID_TARGET_ID', message: 'targetId must be a valid MongoDB ObjectId.' });
+      }
+      const uniqueSources = Array.from(new Set(
+        (Array.isArray(sourceAgentIds) ? sourceAgentIds : [])
+          .map(String)
+          .filter(sid => /^[0-9a-fA-F]{24}$/.test(sid) && sid !== targetId)
+      ));
+      if (uniqueSources.length === 0) {
+        return res.status(400).json({ error: 'NO_SOURCE_AGENTS', message: 'At least one valid sourceAgentId different from targetId is required.' });
+      }
+
+      const targetDoc = await Agent.findById(targetId);
+      if (!targetDoc) {
+        return res.status(404).json({ error: 'TARGET_NOT_FOUND', message: `Target agent "${targetId}" not found.` });
+      }
+      const sourceDocs = await Agent.find({ _id: { $in: uniqueSources } });
+      if (sourceDocs.length === 0) {
+        return res.status(404).json({ error: 'SOURCES_NOT_FOUND', message: 'No matching source agent records found.' });
+      }
+
+      // Merge environment variables (target non-empty values preserved by default)
+      const targetEnv = { ...(targetDoc.manifest?.environment || {}), ...(targetDoc.environment || {}) };
+      const mergedEnv = { ...targetEnv };
+      const addedEnvKeys = [];
+      for (const src of sourceDocs) {
+        const srcEnv = { ...(src.manifest?.environment || {}), ...(src.environment || {}) };
+        for (const [k, v] of Object.entries(srcEnv)) {
+          const valEmpty = mergedEnv[k] === undefined || mergedEnv[k] === null || String(mergedEnv[k]).trim() === '';
+          const srcHasVal = v !== undefined && v !== null && String(v).trim() !== '';
+          if (srcHasVal && (valEmpty || preferSourceEnv)) {
+            if (valEmpty) addedEnvKeys.push(k);
+            mergedEnv[k] = v;
+          }
+        }
+      }
+
+      // Re-associate all dependent records to targetId (never delete!)
+      const [scRes, failRes, customRes, runRes, auditRes] = await Promise.all([
+        TestScenario.updateMany({ agentId: { $in: uniqueSources } }, { $set: { agentId: targetId } }),
+        FailedTestCase.updateMany({ agentId: { $in: uniqueSources } }, { $set: { agentId: targetId } }),
+        CustomTestCase.updateMany({ agentId: { $in: uniqueSources } }, { $set: { agentId: targetId } }),
+        TestRun.updateMany({ agentId: { $in: uniqueSources } }, { $set: { agentId: targetId } }),
+        AgentDatabaseChange.updateMany({ agentId: { $in: uniqueSources } }, { $set: { agentId: targetId } }),
+      ]);
+
+      // Update target agent environment + manifest
+      targetDoc.environment = mergedEnv;
+      targetDoc.manifest = targetDoc.manifest || {};
+      targetDoc.manifest.environment = mergedEnv;
+      if (Object.keys(mergedEnv).some(k => /MONGO/i.test(k))) {
+        targetDoc.status = 'READY';
+        targetDoc.manifest.status = 'READY';
+      }
+      targetDoc.isArchived = false;
+      targetDoc.archivedAt = null;
+      targetDoc.markModified('environment');
+      targetDoc.markModified('manifest');
+      await targetDoc.save();
+
+      // Soft-archive source agents (preserving audit trail)
+      const now = new Date();
+      await Agent.updateMany(
+        { _id: { $in: sourceDocs.map(d => d._id) } },
+        {
+          $set: {
+            isArchived: true,
+            archivedAt: now,
+            mergedIntoAgentId: targetDoc._id,
+            status: 'ARCHIVED',
+          },
+        }
+      );
+
+      // Invalidate ALL caches across target and source IDs
+      const targetMem = {
+        id: targetDoc._id.toString(),
+        name: targetDoc.name,
+        fullName: targetDoc.fullName,
+        repoUrl: targetDoc.repoUrl,
+        workspaceId: targetDoc.workspaceId,
+        userId: targetDoc.userId,
+      };
+      purgeAndSyncAgentCaches(targetMem, mergedEnv, uniqueSources, req.user?.userId || targetDoc.userId);
+      for (const sid of uniqueSources) {
+        onboardedAgentsRegistry.delete(sid);
+      }
+
+      return res.json({
+        success: true,
+        targetId,
+        archivedSourceIds: sourceDocs.map(d => d._id.toString()),
+        mergedEnvKeys: addedEnvKeys,
+        totalEnvKeysOnTarget: Object.keys(mergedEnv).length,
+        migrated: {
+          scenarios: scRes.modifiedCount || 0,
+          failedTests: failRes.modifiedCount || 0,
+          customTests: customRes.modifiedCount || 0,
+          testRuns: runRes.modifiedCount || 0,
+          auditLogs: auditRes.modifiedCount || 0,
+        },
+        message: `Safely merged ${sourceDocs.length} duplicate agent record(s) into ${targetDoc.name} (${targetId}). Source records were archived, not deleted.`,
+      });
+    } catch (err) {
+      console.error('[AgentController.mergeAgents] Error:', err);
+      return res.status(500).json({ error: 'MERGE_FAILED', message: err.message });
+    }
+  },
+
+  /**
+   * POST /api/agents/:id/archive
+   * Soft-archives an agent record without deleting its test cases, history, audit logs, or credentials.
+   */
+  async archiveAgent(req, res) {
+    if (!isDatabaseConnected()) {
+      return res.status(503).json({ error: 'DATABASE_UNAVAILABLE', message: 'MongoDB Atlas is disconnected.' });
+    }
+    try {
+      const { id } = req.params;
+      const { confirm = false } = req.body || {};
+      if (!confirm) {
+        return res.status(400).json({ error: 'CONFIRMATION_REQUIRED', message: 'Explicit confirmation (confirm: true) is required to archive an agent.' });
+      }
+      if (!/^[0-9a-fA-F]{24}$/.test(id)) {
+        return res.status(400).json({ error: 'INVALID_AGENT_ID', message: 'Invalid agent ID.' });
+      }
+      const doc = await Agent.findByIdAndUpdate(
+        id,
+        { $set: { isArchived: true, archivedAt: new Date(), status: 'ARCHIVED' } },
+        { new: true }
+      );
+      if (!doc) {
+        return res.status(404).json({ error: 'AGENT_NOT_FOUND', message: `Agent "${id}" not found.` });
+      }
+      purgeAndSyncAgentCaches({ id: doc._id.toString(), name: doc.name, repoUrl: doc.repoUrl, workspaceId: doc.workspaceId }, null, [id], req.user?.userId || doc.userId);
+      onboardedAgentsRegistry.delete(id);
+      return res.json({
+        success: true,
+        id: doc._id.toString(),
+        status: 'ARCHIVED',
+        message: `Agent "${doc.name}" (${id}) archived safely. All scenarios, history, audit logs, and credentials are preserved.`,
+      });
+    } catch (err) {
+      return res.status(500).json({ error: 'ARCHIVE_FAILED', message: err.message });
+    }
+  },
+
+  /**
+   * POST /api/agents/:id/restore
+   * Restores a previously archived agent record.
+   */
+  async restoreAgent(req, res) {
+    if (!isDatabaseConnected()) {
+      return res.status(503).json({ error: 'DATABASE_UNAVAILABLE', message: 'MongoDB Atlas is disconnected.' });
+    }
+    try {
+      const { id } = req.params;
+      if (!/^[0-9a-fA-F]{24}$/.test(id)) {
+        return res.status(400).json({ error: 'INVALID_AGENT_ID', message: 'Invalid agent ID.' });
+      }
+      const doc = await Agent.findByIdAndUpdate(
+        id,
+        { $set: { isArchived: false, archivedAt: null, mergedIntoAgentId: null, status: 'READY' } },
+        { new: true }
+      );
+      if (!doc) {
+        return res.status(404).json({ error: 'AGENT_NOT_FOUND', message: `Agent "${id}" not found.` });
+      }
+      invalidateAgentCache(req.user?.userId || doc.userId);
+      return res.json({
+        success: true,
+        id: doc._id.toString(),
+        status: 'READY',
+        message: `Agent "${doc.name}" (${id}) restored.`,
+      });
+    } catch (err) {
+      return res.status(500).json({ error: 'RESTORE_FAILED', message: err.message });
+    }
+  },
+
+  /**
+   * GET /api/agents/:id/auth-config
+   * Returns detected login endpoints and redacted synthetic test account metadata.
+   */
+  async getAuthConfig(req, res) {
+    if (!isDatabaseConnected()) {
+      return res.status(503).json({ error: 'DATABASE_UNAVAILABLE', message: 'MongoDB Atlas is disconnected.' });
+    }
+    try {
+      const { id } = req.params;
+      const doc = /^[0-9a-fA-F]{24}$/.test(id)
+        ? await Agent.findById(id).lean()
+        : await Agent.findOne({ $or: [{ name: id }, { fullName: id }] }).lean();
+      if (!doc) {
+        return res.status(404).json({ error: 'AGENT_NOT_FOUND', message: `Agent "${id}" not found.` });
+      }
+      const detectedEndpoints = DynamicAuthService.detectAuthEndpoints(doc.manifest || {});
+      const env = { ...(doc.manifest?.environment || {}), ...(doc.environment || {}) };
+      const accounts = DynamicAuthService.resolveTestAccounts(doc, env).map(a => ({
+        role: a.role,
+        loginEndpoint: a.loginEndpoint || '',
+        credentialKeys: Object.keys(a.credentials || {}),
+        configured: true,
+      }));
+      return res.json({
+        success: true,
+        agentId: doc._id.toString(),
+        detectedEndpoints,
+        accounts,
+      });
+    } catch (err) {
+      return res.status(500).json({ error: 'AUTH_CONFIG_FETCH_FAILED', message: err.message });
+    }
+  },
+
+  /**
+   * POST /api/agents/:id/auth-config
+   * Saves authorized synthetic test accounts for dynamic login & invalidates stale sessions.
+   */
+  async saveAuthConfig(req, res) {
+    if (!isDatabaseConnected()) {
+      return res.status(503).json({ error: 'DATABASE_UNAVAILABLE', message: 'MongoDB Atlas is disconnected.' });
+    }
+    try {
+      const { id } = req.params;
+      const { accounts = [] } = req.body || {};
+      if (!Array.isArray(accounts)) {
+        return res.status(400).json({ error: 'INVALID_ACCOUNTS', message: 'accounts must be an array.' });
+      }
+      const sanitized = accounts
+        .filter(a => a && typeof a === 'object' && a.credentials && typeof a.credentials === 'object')
+        .map(a => ({
+          role: String(a.role || 'default').trim().toLowerCase(),
+          loginEndpoint: String(a.loginEndpoint || '').trim(),
+          credentials: a.credentials,
+        }));
+      const doc = await Agent.findByIdAndUpdate(
+        id,
+        { $set: { testAuthAccounts: sanitized } },
+        { new: true }
+      );
+      if (!doc) {
+        return res.status(404).json({ error: 'AGENT_NOT_FOUND', message: `Agent "${id}" not found.` });
+      }
+      DynamicAuthService.invalidateSessions(doc._id.toString());
+      invalidateAgentCache(req.user?.userId || doc.userId);
+      return res.json({
+        success: true,
+        agentId: doc._id.toString(),
+        savedAccountsCount: sanitized.length,
+        roles: sanitized.map(a => a.role),
+        message: `Saved ${sanitized.length} synthetic test account(s) and invalidated cached sessions.`,
+      });
+    } catch (err) {
+      return res.status(500).json({ error: 'AUTH_CONFIG_SAVE_FAILED', message: err.message });
+    }
+  },
+
+  /**
+   * GET /api/agents/:id/isolated-test-db
+   * Returns safe non-secret isolated test database metadata (never exposes URIs).
+   */
+  async getIsolatedTestDb(req, res) {
+    if (!isDatabaseConnected()) {
+      return res.status(503).json({ error: 'DATABASE_UNAVAILABLE', message: 'MongoDB Atlas is disconnected.' });
+    }
+    try {
+      const { id } = req.params;
+      const doc = /^[0-9a-fA-F]{24}$/.test(id) ? await Agent.findById(id).lean() : null;
+      if (!doc) return res.status(404).json({ error: 'AGENT_NOT_FOUND', message: `Agent "${id}" not found.` });
+      const env = { ...(doc.manifest?.environment || {}), ...(doc.environment || {}) };
+      const detected = IsolatedTestDatabaseService.detectDatabaseConfig(env);
+      const iso = doc.isolatedTestDb || null;
+      return res.json({
+        success: true,
+        agentId: doc._id.toString(),
+        detectedDbType: detected?.dbType || null,
+        detectedEnvKey: detected?.envKey || null,
+        configured: Boolean(iso?.isolatedDbName && iso?.isolationVerified),
+        isolatedTestDb: iso
+          ? {
+              dbType: iso.dbType,
+              envKey: iso.envKey,
+              originalDbName: iso.originalDbName,
+              isolatedDbName: iso.isolatedDbName,
+              isolationVerified: Boolean(iso.isolationVerified),
+              verifiedAt: iso.verifiedAt,
+            }
+          : null,
+      });
+    } catch (err) {
+      return res.status(500).json({ error: 'ISOLATED_DB_FETCH_FAILED', message: err.message });
+    }
+  },
+
+  /**
+   * POST /api/agents/:id/isolated-test-db
+   * Provisions a separate isolated test database after explicit user confirmation.
+   */
+  async provisionIsolatedTestDb(req, res) {
+    if (!isDatabaseConnected()) {
+      return res.status(503).json({ error: 'DATABASE_UNAVAILABLE', message: 'MongoDB Atlas is disconnected.' });
+    }
+    try {
+      const { id } = req.params;
+      const { confirm = false } = req.body || {};
+      if (!confirm) {
+        return res.status(400).json({ error: 'CONFIRMATION_REQUIRED', message: 'Explicit user confirmation (confirm: true) is required before provisioning an isolated test database.' });
+      }
+      const doc = /^[0-9a-fA-F]{24}$/.test(id) ? await Agent.findById(id) : null;
+      if (!doc) return res.status(404).json({ error: 'AGENT_NOT_FOUND', message: `Agent "${id}" not found.` });
+      const env = { ...(doc.manifest?.environment || {}), ...(doc.environment || {}) };
+      const result = await IsolatedTestDatabaseService.provision({
+        agent: doc,
+        env,
+        userId: req.user?.userId || doc.userId,
+      });
+      if (!result.success) {
+        return res.status(result.manualRequired ? 422 : 500).json(result);
+      }
+      doc.isolatedTestDb = {
+        dbType: result.dbType,
+        envKey: result.envKey,
+        originalDbName: result.originalDbName,
+        isolatedDbName: result.isolatedDbName,
+        isolatedUri: result.isolatedUri,
+        isolationVerified: true,
+        verifiedAt: result.verifiedAt,
+      };
+      doc.markModified('isolatedTestDb');
+      await doc.save();
+      invalidateAgentCache(req.user?.userId || doc.userId);
+      return res.json({
+        success: true,
+        dbType: result.dbType,
+        envKey: result.envKey,
+        originalDbName: result.originalDbName,
+        isolatedDbName: result.isolatedDbName,
+        isolationVerified: true,
+        verifiedAt: result.verifiedAt,
+        message: result.message,
+      });
+    } catch (err) {
+      return res.status(500).json({ error: 'ISOLATED_DB_PROVISION_FAILED', message: err.message });
+    }
+  },
+
+  /**
+   * POST /api/agents/:id/auto-provision-auth
+   * Attempts safe automated synthetic test account provisioning for non-privileged roles
+   * inside an already-verified isolated test database.
+   */
+  async autoProvisionAuthAccounts(req, res) {
+    if (!isDatabaseConnected()) {
+      return res.status(503).json({ error: 'DATABASE_UNAVAILABLE', message: 'MongoDB Atlas is disconnected.' });
+    }
+    try {
+      const { id } = req.params;
+      const { baseUrl = '', confirm = false } = req.body || {};
+      if (!confirm) {
+        return res.status(400).json({ error: 'CONFIRMATION_REQUIRED', message: 'Explicit confirmation (confirm: true) is required to auto-provision synthetic test accounts.' });
+      }
+      const doc = /^[0-9a-fA-F]{24}$/.test(id) ? await Agent.findById(id) : null;
+      if (!doc) return res.status(404).json({ error: 'AGENT_NOT_FOUND', message: `Agent "${id}" not found.` });
+      const isolationVerified = Boolean(doc.isolatedTestDb?.isolationVerified);
+      const result = await AutoProvisionTestAccountService.provisionEligibleAccounts({
+        agent: doc,
+        baseUrl,
+        isolationVerified,
+      });
+      if (result.created.length > 0) {
+        const existing = Array.isArray(doc.testAuthAccounts) ? doc.testAuthAccounts : [];
+        const existingRoles = new Set(existing.map(a => a.role));
+        const merged = [
+          ...existing,
+          ...result.created
+            .filter(c => !existingRoles.has(c.role))
+            .map(c => ({ role: c.role, loginEndpoint: c.loginEndpoint, credentials: c.credentials })),
+        ];
+        doc.testAuthAccounts = merged;
+        doc.markModified('testAuthAccounts');
+        await doc.save();
+        DynamicAuthService.invalidateSessions(doc._id.toString());
+        invalidateAgentCache(req.user?.userId || doc.userId);
+      }
+      return res.json({
+        success: result.success,
+        code: result.code || null,
+        provisionedRoles: result.created.map(c => c.role),
+        manualRequired: result.manualRequired,
+        message: result.message,
+      });
+    } catch (err) {
+      return res.status(500).json({ error: 'AUTO_PROVISION_AUTH_FAILED', message: err.message });
     }
   },
 };

@@ -12,7 +12,9 @@
     "frontend": "vite --port 5173 --strictPort",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "safe-restart-check": "node backend/scripts/safeCheckActiveRuns.mjs",
+    "test:stabilization": "node --test backend/src/services/sandbox/__tests__/*.test.mjs"
   },
   "dependencies": {
     "@google/genai": "^2.22.0",

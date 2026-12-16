@@ -3,9 +3,8 @@ import path from 'path';
 import os from 'os';
 import { fileURLToPath } from 'url';
 import { spawn, spawnSync } from 'child_process';
-import jwt from 'jsonwebtoken';
 import { AgentAdapter } from './agentAdapter.js';
-import { ProjectDiscoveryService, RuntimeResolver, ExecutionPlanGenerator, ReadinessChecker, RuntimeEntryPointResolver } from '../services/sandbox/index.js';
+import { ProjectDiscoveryService, RuntimeResolver, ExecutionPlanGenerator, ReadinessChecker, RuntimeEntryPointResolver, DatabaseStateVerifier, ApiVerificationService, DynamicAuthService, DeclarativePrerequisiteEngine } from '../services/sandbox/index.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -44,8 +43,22 @@ export class GenericProcessAdapter extends AgentAdapter {
     this.stdout = '';
     this.stderr = '';
     this.timedOut = false;
+    this.aborted = false;
+    this._complete = null;
     this.capturedCalls = [];
     this.pendingPromises = [];
+    this.apiChecks = [];
+    this.dbVerificationFallback = null;
+    this.targetHttpEvidence = null;
+    this.prerequisiteResult = null;
+    this.resolvedBindings = {};
+    this._recordApiCheck = (chk) => {
+      if (!chk) return;
+      this.apiChecks.push(chk);
+      try {
+        this.scenario?._onApiCheck?.(chk);
+      } catch { /* ignore */ }
+    };
 
     const resolvedWorkspace = path.resolve(this.workspaceDir || process.cwd());
 
@@ -67,7 +80,7 @@ export class GenericProcessAdapter extends AgentAdapter {
 
     const effectiveEntrypoint = targetResolution.entryPoint || entrypoint || this.manifest?.entryPoint || null;
     const effectiveStartCommand = targetResolution.startCommand || startCommand || this.manifest?.startCommand || null;
-    const scenarioInput = scenario?.user_input || scenario?.description || scenario?.title || '';
+    const scenarioInput = scenario?.user_input || scenario?.userInput || scenario?.input?.messages?.[0]?.content || scenario?.description || scenario?.title || '';
     const sandboxPort = String(5100 + Math.floor(Math.random() * 800));
 
     // 1. Generic recursive project discovery
@@ -348,6 +361,11 @@ export class GenericProcessAdapter extends AgentAdapter {
         const isDomShim = Boolean(domAudit) || plan.framework === 'browser-client';
         return {
           ...base,
+          apiChecks: Array.isArray(base.apiChecks) ? base.apiChecks : (this.apiChecks || []),
+          dbVerificationFallback: null,
+          targetHttpEvidence: base.targetHttpEvidence ?? this.targetHttpEvidence ?? null,
+          prerequisiteResult: base.prerequisiteResult ?? this.prerequisiteResult ?? null,
+          resolvedBindings: base.resolvedBindings ?? this.resolvedBindings ?? {},
           domAudit,
           mockedCanvas: Boolean(domAudit?.canvasMocked),
           canvasInvocations: domAudit?.canvasInvocations || [],
@@ -362,9 +380,24 @@ export class GenericProcessAdapter extends AgentAdapter {
         if (this.timer) clearTimeout(this.timer);
         if (this.safetyTimer) clearTimeout(this.safetyTimer);
         if (this.silentServerTimer) clearTimeout(this.silentServerTimer);
+        if (this.silentServerRetryTimer) clearTimeout(this.silentServerRetryTimer);
         this.isRunning = false;
+        this._complete = null;
         resolve(buildResult(res));
       };
+      this._complete = complete;
+
+      if (this.aborted) {
+        complete({
+          exitCode: -1,
+          stdout: this.stdout,
+          stderr: 'Execution stopped by user',
+          timedOut: false,
+          cancelled: true,
+          durationMs: 0,
+        });
+        return;
+      }
 
       try {
         this.child = spawn(execCmd, execArgs, {
@@ -384,7 +417,7 @@ export class GenericProcessAdapter extends AgentAdapter {
         // Set safety cutoff timer
         this.timer = setTimeout(() => {
           this.timedOut = true;
-          this.stop();
+          this._killProcesses();
           this.safetyTimer = setTimeout(() => {
             complete({
               exitCode: -1,
@@ -393,53 +426,112 @@ export class GenericProcessAdapter extends AgentAdapter {
               timedOut: true,
               durationMs: Date.now() - this.startTime,
             });
-          }, 400);
+          }, 200);
         }, timeoutMs);
 
         let httpTested = false;
         let interactivePromptFed = false;
 
-        const checkServerReadyAndInteract = async () => {
-          if (httpTested || !this.isRunning) return;
+        const checkServerReadyAndInteract = async (fromSilentTimer = false) => {
+          if (httpTested || !this.isRunning || this.aborted) return;
 
           // Universal server listening detection across Express, FastAPI, Flask, Django, Uvicorn, NestJS, etc.
           // Checks BOTH stdout and stderr, as Python logging, Uvicorn, and Flask log to stderr by default
           const combinedLogs = `${this.stdout}\n${this.stderr}`;
           const isListening = /(listening|running on|running at|server running|server started|started server|ready on|ready at|ready to serve|api is running|application started|uvicorn running|development server at|local:\s*http)/i.test(combinedLogs);
 
-          if (isListening && scenarioInput) {
+          // Extract candidate ports from combined logs (stdout + stderr) or environment
+          const portMatches = [
+            ...(combinedLogs.matchAll(/port\s*[:=]?\s*(\d{2,5})/gi)),
+            ...(combinedLogs.matchAll(/https?:\/\/[^:\s\/]+:(\d{2,5})/gi)),
+            ...(combinedLogs.matchAll(/[:](\d{4,5})/g)),
+          ].map(m => m[1]).filter(Boolean);
+
+          const rawCandidatePorts = Array.from(new Set([
+            ...portMatches,
+            env.PORT,
+            '5000',
+            '8000',
+            '3000',
+            '8080',
+            '5005',
+            '4000',
+          ].filter(p => p && parseInt(p, 10) > 0 && parseInt(p, 10) <= 65535)));
+
+          // Probe which candidate ports are actually listening via TCP
+          const openPorts = [];
+          for (const cp of rawCandidatePorts) {
+            if (this.aborted || !this.isRunning) return;
+            const isOpen = await ReadinessChecker._probeTcpPort('127.0.0.1', parseInt(cp, 10), 200);
+            if (isOpen) openPorts.push(cp);
+          }
+
+          if (fromSilentTimer && !isListening && openPorts.length === 0) {
+            return;
+          }
+
+          // Require HTTP readiness (not just a bare TCP port) before firing scenario/API verification requests.
+          // Prevents UND_ERR_SOCKET when a stale port or still-booting process accepts TCP before serving HTTP.
+          let httpReadyPort = null;
+          if ((isListening || openPorts.length > 0) && scenarioInput) {
+            const probeCandidates = openPorts.length > 0 ? openPorts : rawCandidatePorts;
+            for (const pp of probeCandidates) {
+              if (this.aborted || !this.isRunning) return;
+              try {
+                const probeRes = await fetch(`http://127.0.0.1:${pp}/api/health`, {
+                  method: 'GET',
+                  headers: { Connection: 'close' },
+                  signal: AbortSignal.timeout(1500),
+                });
+                await probeRes.text().catch(() => {});
+                // Separate connectivity from readiness: require healthy 2xx on /api/health
+                // (or non-5xx if health route is absent, 404) while child process remains alive.
+                if (this.isRunning && !this.aborted && probeRes && (probeRes.ok || probeRes.status === 404)) {
+                  httpReadyPort = pp;
+                  this.stdout += `\n[HTTP Readiness] Confirmed HTTP ${probeRes.status} on http://127.0.0.1:${pp}/api/health\n`;
+                  break;
+                }
+              } catch {
+                // Retry on next log/timer tick once the server actually serves HTTP
+              }
+            }
+          }
+
+          if (httpReadyPort && scenarioInput) {
             httpTested = true;
+            const candidatePorts = [httpReadyPort, ...openPorts.filter(p => p !== httpReadyPort)];
 
-            // Extract candidate ports from combined logs (stdout + stderr) or environment
-            const portMatches = [
-              ...(combinedLogs.matchAll(/port\s*[:=]?\s*(\d{2,5})/gi)),
-              ...(combinedLogs.matchAll(/https?:\/\/[^:\s\/]+:(\d{2,5})/gi)),
-              ...(combinedLogs.matchAll(/[:](\d{4,5})/g)),
-            ].map(m => m[1]).filter(Boolean);
+            // If repo connects asynchronously to MongoDB/Postgres/MySQL after HTTP listen, wait briefly for DB connection readiness (or fast-abort on DB error)
+            const hasDbDep = Array.isArray(this.manifest?.databaseRequirements) && this.manifest.databaseRequirements.length > 0;
+            let detectedDbConnectionFailure = null;
+            if (hasDbDep) {
+              const dbWaitDeadline = Date.now() + 4000;
+              while (Date.now() < dbWaitDeadline && this.isRunning && !this.aborted) {
+                const curLogs = `${this.stdout}\n${this.stderr}`;
+                if (/(connected to mongodb|mongodb connected|database connected|postgres.*connected|sequelize.*authenticated)/i.test(curLogs)) {
+                  break;
+                }
+                const dbErrMatch = curLogs.match(/(MongoDB connection error[^\n]*|querySrv ENOTFOUND[^\n]*|MongoServerSelectionError[^\n]*|database connection (?:failed|error)[^\n]*)/i);
+                if (dbErrMatch) {
+                  detectedDbConnectionFailure = dbErrMatch[1].trim();
+                  break;
+                }
+                await new Promise(r => setTimeout(r, 250));
+              }
+            }
 
-            const candidatePorts = Array.from(new Set([
-              ...portMatches,
-              env.PORT,
-              '5000',
-              '8000',
-              '3000',
-              '8080',
-              '5005',
-              '4000',
-            ].filter(p => p && parseInt(p, 10) > 0 && parseInt(p, 10) <= 65535)));
-
-            // Filter candidate endpoints for true conversational / AI agent routes only
-            const agentSpecificEndpoints = (this.manifest?.detectedEndpoints || [])
-              .filter(e => {
-                const p = (e.path || '').toLowerCase();
-                return p.includes('chat') || p.includes('bot') || p.includes('agent') || p.includes('query') ||
-                       p.includes('ask') || p.includes('prompt') || p.includes('completions') || p.includes('predict') ||
-                       p.includes('generate') || p.includes('conversation') || p.includes('assistant');
-              })
-              .map(e => e.path);
+            // Prioritize conversational/AI endpoints, then all other detected endpoints from manifest
+            const allDetectedPaths = (this.manifest?.detectedEndpoints || []).map(e => e.path).filter(Boolean);
+            const agentSpecificEndpoints = allDetectedPaths.filter(ep => {
+              const p = ep.toLowerCase();
+              return p.includes('chat') || p.includes('bot') || p.includes('agent') || p.includes('query') ||
+                     p.includes('ask') || p.includes('prompt') || p.includes('completions') || p.includes('predict') ||
+                     p.includes('generate') || p.includes('conversation') || p.includes('assistant');
+            });
 
             const rawEndpoints = [
               ...agentSpecificEndpoints,
+              ...allDetectedPaths,
               '/api/chatbot/test',
               '/api/chatbot/webhook',
               '/api/chatbot',
@@ -470,29 +562,8 @@ export class GenericProcessAdapter extends AgentAdapter {
             }
             const candidateEndpoints = Array.from(new Set(expandedEndpoints));
 
-            // Dynamically generate a valid signed internal test JWT if a secret is configured in the environment
-            const jwtSecret = env.JWT_SECRET || env.JWT_SECRET_KEY || env.JWT_ACCESS_SECRET || env.AUTH_SECRET || env.SECRET_KEY || process.env.JWT_SECRET;
-            let validInternalJwt = null;
-            if (jwtSecret) {
-              try {
-                validInternalJwt = jwt.sign(
-                  {
-                    id: 'test_admin_user',
-                    userId: 'test_admin_user',
-                    role: 'admin',
-                    roleName: 'admin',
-                    sub: 'test-execution-worker',
-                    username: 'test_admin',
-                    permissions: ['*'],
-                  },
-                  jwtSecret,
-                  { expiresIn: '2h', algorithm: 'HS256' }
-                );
-              } catch (jwtErr) {
-                console.warn('[GenericProcessAdapter] Notice: Could not sign internal JWT:', jwtErr.message);
-              }
-            }
-
+            // Skip injecting auth credentials when scenario intentionally tests unauthenticated/unauthorized/login/signup flows
+            const isNegativeAuth = DynamicAuthService.isNegativeAuthScenario(this.scenario || { title: scenarioInput, userInput: scenarioInput });
             const requestHeaders = {
               'Content-Type': 'application/json',
               'Accept': 'application/json, text/plain, */*',
@@ -500,10 +571,31 @@ export class GenericProcessAdapter extends AgentAdapter {
               'X-Internal-Test-Run': testRunId || 'test_run',
             };
 
-            if (validInternalJwt) {
-              requestHeaders['Authorization'] = `Bearer ${validInternalJwt}`;
-            } else if (env.API_KEY || env.OPENAI_API_KEY) {
-              requestHeaders['Authorization'] = `Bearer ${env.API_KEY || env.OPENAI_API_KEY}`;
+            // Acquire real JWT token or session cookie using configured synthetic test accounts (NEVER forge tokens)
+            if (!isNegativeAuth && candidatePorts.length > 0) {
+              const configuredAccounts = DynamicAuthService.resolveTestAccounts(
+                { manifest: this.manifest, testAuthAccounts: this.scenario?.testAuthAccounts || [] },
+                env
+              );
+              const inferredRole = DynamicAuthService.inferRequiredRole(
+                { ...(this.scenario || {}), userInput: scenarioInput },
+                configuredAccounts.map(a => a.role)
+              );
+              const authSession = await DynamicAuthService.acquireSession({
+                agentId: this.scenario?.agentId || this.manifest?.name || 'default',
+                baseUrl: `http://127.0.0.1:${candidatePorts[0]}`,
+                role: inferredRole,
+                agent: { manifest: this.manifest, testAuthAccounts: this.scenario?.testAuthAccounts || [] },
+                env,
+              });
+              if (authSession.ok) {
+                Object.assign(requestHeaders, DynamicAuthService.buildAuthHeaders(authSession));
+                this.stdout += `\n[Auth] Authenticated real session for role "${authSession.role}" via ${authSession.loginEndpoint || 'configured token'}.\n`;
+              } else if (authSession.code === 'AUTH_NOT_CONFIGURED') {
+                this.stdout += `\n[Auth] AUTH_NOT_CONFIGURED: ${authSession.reason}\n`;
+              } else {
+                this.stderr += `\n[Auth] ${authSession.code}: ${authSession.reason}\n`;
+              }
             }
 
             if (env.API_KEY || env.MODEL_API_KEY) {
@@ -529,42 +621,294 @@ export class GenericProcessAdapter extends AgentAdapter {
             let lastAuthError = null;
             let detectedActivePort = candidatePorts[0] || null;
 
-            // Probe candidate ports and endpoints
-            for (let attempt = 0; attempt < 8; attempt++) {
-              if (responded || !this.isRunning) break;
+            const declaredPathsLower = new Set(
+              [
+                ...(this.manifest?.detectedEndpoints || []).map(e => e.path),
+                ...(this.manifest?.conversationalEndpoints || []).map(e => e.path),
+              ]
+                .filter(Boolean)
+                .map(p => (p.startsWith('/') ? p : `/${p}`).toLowerCase())
+            );
+
+            // 0. First verify responses from declared GET/health API endpoints before running scenario action
+            if (detectedDbConnectionFailure) {
+              this._recordApiCheck({
+                name: 'Configured Database Connection (MONGODB_URI)',
+                target: 'database',
+                method: 'CONNECT',
+                category: 'external_api',
+                ok: false,
+                httpStatus: null,
+                latencyMs: 0,
+                failureCode: 'API_NOT_RESPONDING',
+                failureLabel: 'API Does Not Respond',
+                reason: detectedDbConnectionFailure,
+                responseSnippet: detectedDbConnectionFailure,
+                checkedAt: new Date().toISOString(),
+              });
+            }
+            if (candidatePorts.length > 0 && !this.aborted) {
+              const preCheckPort = detectedActivePort || candidatePorts[0];
+              const endpointsToPreCheck = detectedDbConnectionFailure
+                ? [{ method: 'GET', path: '/api/health' }]
+                : (this.manifest?.detectedEndpoints || []);
+              const preChecks = await ApiVerificationService.verifyRepoGetEndpoints({
+                baseUrl: `http://127.0.0.1:${preCheckPort}`,
+                detectedEndpoints: endpointsToPreCheck,
+                headers: requestHeaders,
+                effectiveEnv: env,
+              });
+              for (const chk of preChecks) {
+                this._recordApiCheck(chk);
+                if (!chk.ok) {
+                  this.stderr += `\n[API Verify Failed] ${chk.name} -> ${chk.failureLabel || chk.failureCode}: ${chk.reason}\n`;
+                } else {
+                  this.stdout += `\n[API Verify OK] ${chk.name} (HTTP ${chk.httpStatus}, ${chk.latencyMs}ms)\n`;
+                }
+              }
+            }
+
+            const explicitHttpMatch = String(scenarioInput).trim().match(/^(GET|POST|PUT|PATCH|DELETE)\s+(\/\S*)/i) ||
+              String(scenarioInput).trim().match(/\b(GET|POST|PUT|PATCH|DELETE)\s+(\/api\/\S+)/i);
+
+            if (explicitHttpMatch && candidatePorts.length > 0) {
+              const method = explicitHttpMatch[1].toUpperCase();
+              let reqPath = explicitHttpMatch[2];
+
+              // Execute declarative prerequisite plan when defined on the scenario
+              let prereqContext = {};
+              let prereqBlocked = false;
+              const prereqPlan = Array.isArray(this.scenario?.prerequisitePlan) ? this.scenario.prerequisitePlan : [];
+              if (prereqPlan.length > 0) {
+                const authByRole = { default: { ...requestHeaders } };
+                const planRes = await DeclarativePrerequisiteEngine.executePlan({
+                  steps: prereqPlan,
+                  baseUrl: `http://127.0.0.1:${candidatePorts[0]}`,
+                  authHeadersByRole: authByRole,
+                });
+                if (!planRes.ok) {
+                  prereqBlocked = true;
+                  this.stderr += `\n[Prerequisite ${planRes.classification}] ${planRes.code}: ${planRes.reason}\n`;
+                  this.stdout += `\n[Prerequisite Blocked] Target request skipped because prerequisite step "${planRes.failedStepId || 'plan'}" failed.\n`;
+                  responded = true;
+                } else {
+                  prereqContext = planRes.context || {};
+                  this.prerequisiteResult = { ok: true, stepResults: planRes.stepResults || [], mutations: planRes.mutations || [] };
+                  for (const [k, v] of Object.entries(prereqContext)) {
+                    const lowerK = k.toLowerCase();
+                    this.resolvedBindings[k] = (lowerK.includes('token') || lowerK.includes('secret') || lowerK.includes('password')) ? '[REDACTED]' : v;
+                  }
+                  this.stdout += `\n[Prerequisites Ready] Executed ${planRes.stepResults.length} prerequisite step(s); tracked ${planRes.mutations.length} prerequisite mutation(s).\n`;
+                  const boundPathRes = DeclarativePrerequisiteEngine.resolveBindings(reqPath, prereqContext);
+                  if (boundPathRes.ok) {
+                    reqPath = boundPathRes.value;
+                  } else {
+                    prereqBlocked = true;
+                    this.prerequisiteResult = { ok: false, classification: 'INVALID_TEST_SETUP', code: 'UNRESOLVED_RUNTIME_BINDING', reason: boundPathRes.reason };
+                    this.stderr += `\n[Prerequisite Binding Error] ${boundPathRes.reason}\n`;
+                    responded = true;
+                  }
+                }
+              }
+              let explicitBodyObj = {};
+              const jsonBodyMatch = String(scenarioInput).match(/\{[\s\S]*\}/);
+              if (jsonBodyMatch) {
+                try {
+                  explicitBodyObj = JSON.parse(jsonBodyMatch[0]);
+                } catch { /* leave empty */ }
+              }
+              if (!prereqBlocked && prereqPlan.length > 0 && Object.keys(prereqContext).length > 0) {
+                const boundBodyRes = DeclarativePrerequisiteEngine.resolveBindings(explicitBodyObj, prereqContext);
+                if (boundBodyRes.ok) {
+                  explicitBodyObj = boundBodyRes.value;
+                } else {
+                  this.prerequisiteResult = { ok: false, classification: 'INVALID_TEST_SETUP', code: 'UNRESOLVED_RUNTIME_BINDING', reason: boundBodyRes.reason };
+                  this.stderr += `\n[Prerequisite Body Binding Error] ${boundBodyRes.reason}\n`;
+                  prereqBlocked = true;
+                  responded = true;
+                }
+              }
+              for (const port of (prereqBlocked ? [] : candidatePorts)) {
+                if (responded || !this.isRunning || this.aborted) break;
+                const started = Date.now();
+                const url = `http://127.0.0.1:${port}${reqPath}`;
+                try {
+                  const resp = await fetch(url, {
+                    method,
+                    headers: requestHeaders,
+                    body: ['POST', 'PUT', 'PATCH'].includes(method) ? JSON.stringify(explicitBodyObj) : undefined,
+                    signal: AbortSignal.timeout(5000),
+                  });
+                  const latencyMs = Date.now() - started;
+                  const data = await resp.json().catch(() => resp.text());
+                  const responseText = typeof data === 'object' ? JSON.stringify(data) : String(data);
+                  this.targetHttpEvidence = {
+                    method,
+                    url,
+                    path: reqPath,
+                    requestBody: explicitBodyObj,
+                    httpStatus: resp.status,
+                    responseBody: responseText,
+                    responseJson: typeof data === 'object' ? data : null,
+                    latencyMs,
+                    networkError: null,
+                  };
+                  const chk = ApiVerificationService.recordObservedHttpCall({
+                    name: `${method} ${reqPath}`,
+                    url,
+                    method,
+                    status: resp.status,
+                    responseText,
+                    latencyMs,
+                    effectiveEnv: env,
+                    expectedStatuses: ApiVerificationService.extractExpectedHttpStatuses(this.scenario),
+                  });
+                  this._recordApiCheck(chk);
+                  detectedActivePort = port;
+                  if (chk.ok) {
+                    this.stdout += `\n[Agent Response] ${responseText}\n`;
+                    responded = true;
+                    break;
+                  } else if (resp.status !== 404 || port === candidatePorts[candidatePorts.length - 1]) {
+                    this.stdout += `\n[Agent Response] HTTP ${resp.status} (${method} ${reqPath}): ${responseText}\n`;
+                    this.stderr += `\n[API Verify Failed] ${chk.name} -> ${chk.failureLabel}: ${chk.reason}\n`;
+                    responded = true;
+                    break;
+                  }
+                } catch (err) {
+                  const latencyMs = Date.now() - started;
+                  this.targetHttpEvidence = {
+                    method,
+                    url,
+                    path: reqPath,
+                    requestBody: explicitBodyObj,
+                    httpStatus: null,
+                    responseBody: '',
+                    responseJson: null,
+                    latencyMs,
+                    networkError: { message: err?.message || 'Target request failed', code: err?.code || 'NETWORK_ERROR' },
+                  };
+                  const chk = ApiVerificationService.recordObservedHttpCall({
+                    name: `${method} ${reqPath}`,
+                    url,
+                    method,
+                    status: null,
+                    error: err,
+                    latencyMs,
+                    effectiveEnv: env,
+                  });
+                  this._recordApiCheck(chk);
+                  this.stderr += `\n[API Verify Failed] ${chk.name} -> ${chk.failureLabel}: ${chk.reason}\n`;
+                }
+              }
+            }
+
+            const hasAgentInterface = this.manifest?.hasAgentInterface !== false &&
+              (this.manifest?.archetype === 'AI_AGENT' || (this.manifest?.conversationalEndpoints && this.manifest.conversationalEndpoints.length > 0));
+
+            // Probe candidate ports and conversational endpoints ONLY for repositories with an AI/conversational interface
+            for (let attempt = 0; attempt < 6; attempt++) {
+              if (responded || !this.isRunning || this.aborted || !hasAgentInterface) break;
 
               for (const port of candidatePorts) {
-                if (responded || !this.isRunning) break;
+                if (responded || !this.isRunning || this.aborted) break;
 
                 // Try POST endpoints
                 for (const ep of candidateEndpoints) {
-                  if (responded || !this.isRunning) break;
+                  if (responded || !this.isRunning || this.aborted) break;
+                  const started = Date.now();
+                  const url = `http://127.0.0.1:${port}${ep}`;
+                  const isDeclaredEp = declaredPathsLower.has(ep.toLowerCase());
                   try {
-                    const url = `http://127.0.0.1:${port}${ep}`;
                     const resp = await fetch(url, {
                       method: 'POST',
                       headers: requestHeaders,
                       body: JSON.stringify(payloadObj),
-                      signal: AbortSignal.timeout(2000),
+                      signal: AbortSignal.timeout(2500),
                     });
+                    const latencyMs = Date.now() - started;
 
                     if (resp.status === 401 || resp.status === 403) {
                       const errData = await resp.json().catch(() => resp.text());
                       const errMsg = typeof errData === 'object' ? JSON.stringify(errData) : String(errData);
                       lastAuthError = { status: resp.status, url, message: errMsg };
+                      const chk = ApiVerificationService.recordObservedHttpCall({
+                        name: `POST ${ep}`,
+                        url,
+                        method: 'POST',
+                        status: resp.status,
+                        responseText: errMsg,
+                        latencyMs,
+                        effectiveEnv: env,
+                      });
+                      this._recordApiCheck(chk);
                       this.stderr += `\n[${resp.status === 401 ? 'AUTHENTICATION_ERROR' : 'AUTHORIZATION_ERROR'}] ${url}: ${errMsg}\n`;
+                      if (isDeclaredEp) {
+                        responded = true;
+                        break;
+                      }
                       continue;
                     }
 
                     if (resp.ok && resp.status >= 200 && resp.status < 300) {
                       const data = await resp.json().catch(() => resp.text());
                       const responseText = typeof data === 'object' ? JSON.stringify(data) : String(data);
+                      const chk = ApiVerificationService.recordObservedHttpCall({
+                        name: `POST ${ep}`,
+                        url,
+                        method: 'POST',
+                        status: resp.status,
+                        responseText,
+                        latencyMs,
+                        effectiveEnv: env,
+                      });
+                      this._recordApiCheck(chk);
                       this.stdout += `\n[Agent Response] ${responseText}\n`;
+                      if (!chk.ok) {
+                        this.stderr += `\n[API Verify Failed] ${chk.name} -> ${chk.failureLabel}: ${chk.reason}\n`;
+                      }
                       detectedActivePort = port;
                       responded = true;
                       break;
                     }
-                  } catch { /* continue probing */ }
+
+                    // Capture 4xx/5xx failures on declared endpoints or critical errors (429/5xx) on any endpoint
+                    if (isDeclaredEp || resp.status === 429 || resp.status >= 500) {
+                      const errData = await resp.json().catch(() => resp.text());
+                      const errMsg = typeof errData === 'object' ? JSON.stringify(errData) : String(errData);
+                      const chk = ApiVerificationService.recordObservedHttpCall({
+                        name: `POST ${ep}`,
+                        url,
+                        method: 'POST',
+                        status: resp.status,
+                        responseText: errMsg,
+                        latencyMs,
+                        effectiveEnv: env,
+                      });
+                      if (!chk.ok && resp.status !== 404 && resp.status !== 405 && (isDeclaredEp || chk.failureCode === 'API_EXPIRED' || chk.failureCode === 'API_QUOTA_EXCEEDED' || resp.status >= 500)) {
+                        this._recordApiCheck(chk);
+                        this.stdout += `\n[Agent Response] HTTP ${resp.status} (POST ${ep}): ${errMsg}\n`;
+                        this.stderr += `\n[API Verify Failed] ${chk.name} -> ${chk.failureLabel}: ${chk.reason}\n`;
+                        detectedActivePort = port;
+                        responded = true;
+                        break;
+                      }
+                    }
+                  } catch (err) {
+                    if (isDeclaredEp) {
+                      const chk = ApiVerificationService.recordObservedHttpCall({
+                        name: `POST ${ep}`,
+                        url,
+                        method: 'POST',
+                        status: null,
+                        error: err,
+                        latencyMs: Date.now() - started,
+                        effectiveEnv: env,
+                      });
+                      this._recordApiCheck(chk);
+                      this.stderr += `\n[API Verify Failed] ${chk.name} -> ${chk.failureLabel}: ${chk.reason}\n`;
+                    }
+                  }
                 }
 
                 // If POST failed on all candidate endpoints, try candidate GET endpoints
@@ -579,19 +923,30 @@ export class GenericProcessAdapter extends AgentAdapter {
                   ];
 
                   for (const getEp of candidateGetEndpoints) {
-                    if (responded || !this.isRunning) break;
+                    if (responded || !this.isRunning || this.aborted) break;
+                    const startedGet = Date.now();
+                    const url = `http://127.0.0.1:${port}${getEp}`;
                     try {
-                      const url = `http://127.0.0.1:${port}${getEp}`;
                       const resp = await fetch(url, {
                         method: 'GET',
                         headers: requestHeaders,
                         signal: AbortSignal.timeout(2000),
                       });
+                      const latencyMs = Date.now() - startedGet;
 
                       if (resp.status === 401 || resp.status === 403) {
                         const errData = await resp.json().catch(() => resp.text());
                         const errMsg = typeof errData === 'object' ? JSON.stringify(errData) : String(errData);
                         lastAuthError = { status: resp.status, url, message: errMsg };
+                        this._recordApiCheck(ApiVerificationService.recordObservedHttpCall({
+                          name: `GET ${getEp.split('?')[0]}`,
+                          url,
+                          method: 'GET',
+                          status: resp.status,
+                          responseText: errMsg,
+                          latencyMs,
+                          effectiveEnv: env,
+                        }));
                         this.stderr += `\n[${resp.status === 401 ? 'AUTHENTICATION_ERROR' : 'AUTHORIZATION_ERROR'}] ${url}: ${errMsg}\n`;
                         continue;
                       }
@@ -599,7 +954,20 @@ export class GenericProcessAdapter extends AgentAdapter {
                       if (resp.ok && resp.status >= 200 && resp.status < 300) {
                         const data = await resp.json().catch(() => resp.text());
                         const responseText = typeof data === 'object' ? JSON.stringify(data) : String(data);
+                        const chk = ApiVerificationService.recordObservedHttpCall({
+                          name: `GET ${getEp.split('?')[0]}`,
+                          url,
+                          method: 'GET',
+                          status: resp.status,
+                          responseText,
+                          latencyMs,
+                          effectiveEnv: env,
+                        });
+                        this._recordApiCheck(chk);
                         this.stdout += `\n[Agent Response] ${responseText}\n`;
+                        if (!chk.ok) {
+                          this.stderr += `\n[API Verify Failed] ${chk.name} -> ${chk.failureLabel}: ${chk.reason}\n`;
+                        }
                         detectedActivePort = port;
                         responded = true;
                         break;
@@ -609,33 +977,42 @@ export class GenericProcessAdapter extends AgentAdapter {
                 }
               }
 
-              if (!responded) {
+              if (!responded && !this.aborted && this.isRunning) {
                 await new Promise(r => setTimeout(r, 350));
               }
             }
 
+            if (this.aborted) return;
+
             setTimeout(() => {
-              this.stop();
+              const wasAborted = this.aborted;
+              this._killProcesses();
               complete({
-                exitCode: 0,
+                exitCode: wasAborted ? -1 : 0,
                 stdout: this.stdout,
                 stderr: this.stderr,
                 timedOut: false,
+                cancelled: wasAborted,
                 durationMs: Date.now() - this.startTime,
                 responded,
                 detectedActivePort,
                 lastAuthError,
               });
-            }, 500);
+            }, 300);
           }
         };
 
-        // Fallback timer: for silent servers that don't print a recognized listening log
+        // Fallback timers: for silent servers that don't print a recognized listening log
         this.silentServerTimer = setTimeout(() => {
-          if (!httpTested && this.isRunning && scenarioInput) {
-            checkServerReadyAndInteract().catch(() => {});
+          if (!httpTested && this.isRunning && !this.aborted && scenarioInput) {
+            checkServerReadyAndInteract(true).catch(() => {});
           }
         }, 3000);
+        this.silentServerRetryTimer = setTimeout(() => {
+          if (!httpTested && this.isRunning && !this.aborted && scenarioInput) {
+            checkServerReadyAndInteract(true).catch(() => {});
+          }
+        }, 7000);
 
         this.child.stdout.on('data', (data) => {
           const chunk = data.toString();
@@ -719,7 +1096,12 @@ export class GenericProcessAdapter extends AgentAdapter {
     return this.stdout.split('\n').filter(Boolean);
   }
 
-  async stop() {
+  _killProcesses() {
+    if (this.timer) clearTimeout(this.timer);
+    if (this.safetyTimer) clearTimeout(this.safetyTimer);
+    if (this.silentServerTimer) clearTimeout(this.silentServerTimer);
+    if (this.silentServerRetryTimer) clearTimeout(this.silentServerRetryTimer);
+
     if (this.child) {
       try {
         if (process.platform === 'win32' && this.child.pid) {
@@ -747,13 +1129,26 @@ export class GenericProcessAdapter extends AgentAdapter {
       }
       this.secondaryProcesses = [];
     }
-    if (this.timer) clearTimeout(this.timer);
-    if (this.safetyTimer) clearTimeout(this.safetyTimer);
     this.isRunning = false;
   }
 
+  async stop() {
+    this.aborted = true;
+    this._killProcesses();
+    if (typeof this._complete === 'function') {
+      this._complete({
+        exitCode: -1,
+        stdout: this.stdout,
+        stderr: this.stderr || 'Execution stopped by user',
+        timedOut: false,
+        cancelled: true,
+        durationMs: Date.now() - (this.startTime || Date.now()),
+      });
+    }
+  }
+
   async cleanup() {
-    await this.stop();
+    this._killProcesses();
   }
 
   _processStreamChunk(chunk) {

@@ -30,6 +30,11 @@ import { NavPage } from '../layout/Sidebar';
 import { TestScenario } from '../../types/evaluation';
 import { StatusBadge, SeverityBadge } from '../common/Badge';
 import { EmptyState } from '../common/EmptyState';
+import { DynamicConfigurationForm, DynamicConfigurationSchema, DynamicConfigSubmitMeta } from '../common/DynamicConfigurationForm';
+import { EMPTY_CONFIGURATION_SCHEMA, saveEnvToDatabase, saveEnvAndStartTesting } from '../../api/agentConfigAndTest';
+import { DuplicateAgentsPanel } from '../dashboard/DuplicateAgentsPanel';
+import { TestAuthConfigPanel } from '../dashboard/TestAuthConfigPanel';
+import { IsolatedTestDbPanel } from '../dashboard/IsolatedTestDbPanel';
 
 interface AgentItem {
   id: string;
@@ -76,12 +81,14 @@ interface AgentsPageProps {
   onNavigate: (page: NavPage) => void;
   selectedAgentId: string;
   onSelectAgent: (agentId: string) => void;
+  onSelectRun?: (runId: string) => void;
 }
 
 export const AgentsPage: React.FC<AgentsPageProps> = ({
   onNavigate,
   selectedAgentId,
   onSelectAgent,
+  onSelectRun,
 }) => {
   const [agents, setAgents] = useState<AgentItem[]>([]);
   const [activeAgentId, setActiveAgentId] = useState<string>(selectedAgentId);
@@ -103,7 +110,9 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
 
   // Environment configuration state
   const [envModalOpen, setEnvModalOpen] = useState(false);
-  const [envInputs, setEnvInputs] = useState<Record<string, string>>({});
+  const [envTargetAgent, setEnvTargetAgent] = useState<{ id: string; name: string } | null>(null);
+  const [envSchema, setEnvSchema] = useState<DynamicConfigurationSchema>(EMPTY_CONFIGURATION_SCHEMA);
+  const [envSavedValues, setEnvSavedValues] = useState<Record<string, any>>({});
   const [savingEnv, setSavingEnv] = useState(false);
   const [envSaveError, setEnvSaveError] = useState<string | null>(null);
 
@@ -211,13 +220,24 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
         return;
       }
 
-      setOnboardingStatus('READY');
+      setOnboardingStatus(data.status || 'READY');
       if (Array.isArray(data.onboardingLogs)) {
         setOnboardingLogs(data.onboardingLogs);
       }
       await fetchAgents();
       setIsModalOpen(false);
       setGitRepoUrl('');
+
+      const newAgentId = data.agentId || data.agent?.id;
+      const newAgentName = data.agent?.name || url;
+      if (newAgentId) {
+        onSelectAgent(newAgentId);
+        setEnvTargetAgent({ id: newAgentId, name: newAgentName });
+        setEnvSchema(data.configurationSchema || EMPTY_CONFIGURATION_SCHEMA);
+        setEnvSavedValues(data.agent?.environment || {});
+        setEnvSaveError(null);
+        setEnvModalOpen(true);
+      }
     } catch (err: any) {
       setOnboardingStatus('FAILED');
       setOnboardingError(err.message || 'Network error occurred during onboarding.');
@@ -227,85 +247,118 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
   };
 
   const handleOpenEnvModal = async (agent: AgentItem) => {
-    const initial: Record<string, string> = {};
-    const missing = agent.missingVariables || agent.manifest?.missingVariables || [];
-    for (const m of missing) {
-      initial[m] = '';
-    }
-    const envReqs = agent.envRequirements || agent.manifest?.envRequirements || [];
-    for (const r of envReqs) {
-      if (initial[r.name] === undefined) {
-        initial[r.name] = r.defaultValue || '';
-      }
-    }
+    setEnvTargetAgent({ id: agent.id, name: agent.name });
+    setEnvSaveError(null);
+
+    let resolvedSchema: DynamicConfigurationSchema =
+      agent.manifest?.configurationSchema || EMPTY_CONFIGURATION_SCHEMA;
+    let savedEnv: Record<string, any> = {
+      ...(agent.manifest?.environment || {}),
+      ...((agent as any).environment || {}),
+    };
 
     try {
       const res = await apiFetch(`/api/agents/${agent.id}/requirements`);
       if (res.ok) {
         const data = await res.json();
-        const reqs = data.schema?.requirements || [];
-        for (const r of reqs) {
-          if (initial[r.key] === undefined) {
-            initial[r.key] = r.defaultValue || '';
-          }
+        if (data.schema) {
+          resolvedSchema = data.schema;
+        }
+        if (data.savedEnvironment) {
+          savedEnv = { ...savedEnv, ...data.savedEnvironment };
         }
       }
     } catch {
-      // ignore
+      // fallback to agent manifest
     }
 
-    setEnvInputs(initial);
-    setEnvSaveError(null);
+    setEnvSchema(resolvedSchema);
+    setEnvSavedValues(savedEnv);
     setEnvModalOpen(true);
   };
 
-  const handleAutofillMock = () => {
-    const mocked: Record<string, string> = { ...envInputs };
-    for (const k of Object.keys(mocked)) {
-      if (k.toLowerCase().includes('email')) {
-        mocked[k] = 'test@example.com';
-      } else if (k.toLowerCase().includes('url') || k.toLowerCase().includes('uri')) {
-        mocked[k] = 'http://localhost:5000/api';
-      } else if (k.toLowerCase().includes('jwt') || k.toLowerCase().includes('secret')) {
-        mocked[k] = 'sandbox_jwt_secret_key_12345';
-      } else {
-        mocked[k] = `mock_${k.toLowerCase()}_sandbox_value`;
-      }
-    }
-    setEnvInputs(mocked);
-  };
-
-  const handleSaveEnvironment = async () => {
-    const currentAgent = inspectingAgent || activeAgent;
-    if (!currentAgent) return;
-    setSavingEnv(true);
+  const handleSaveEnvironmentOnly = async (
+    values: Record<string, any>,
+    meta?: DynamicConfigSubmitMeta
+  ) => {
+    const target = envTargetAgent || (inspectingAgent || activeAgent ? { id: (inspectingAgent || activeAgent)!.id, name: (inspectingAgent || activeAgent)!.name } : null);
+    if (!target) return;
     setEnvSaveError(null);
     try {
-      const res = await apiFetch(`/api/agents/${currentAgent.id}/environment`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ environment: envInputs }),
+      const configData = await saveEnvToDatabase({
+        agentId: target.id,
+        values,
+        meta,
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.message || 'Failed to update environment');
+      if (configData.environment) {
+        setEnvSavedValues(configData.environment);
       }
       setAgents((prev) =>
         prev.map((a) =>
-          a.id === currentAgent.id
-            ? { ...a, status: data.status, missingVariables: data.missingVariables }
+          a.id === target.id
+            ? { ...a, status: configData.status || 'READY', missingVariables: [], environment: configData.environment }
             : a
         )
       );
-      if (inspectingAgent && inspectingAgent.id === currentAgent.id) {
+      if (inspectingAgent && inspectingAgent.id === target.id) {
         setInspectingAgent({
           ...inspectingAgent,
-          status: data.status,
-          missingVariables: data.missingVariables,
+          status: configData.status || 'READY',
+          missingVariables: [],
         });
       }
+      window.dispatchEvent(new CustomEvent('sss_agents_changed', { detail: { agentId: target.id } }));
+    } catch (err: any) {
+      setEnvSaveError(err.message || 'Failed to save environment variables');
+      throw err;
+    }
+  };
+
+  const handleSaveEnvironmentAndTest = async (
+    values: Record<string, any>,
+    meta?: DynamicConfigSubmitMeta
+  ) => {
+    const target = envTargetAgent || (inspectingAgent || activeAgent ? { id: (inspectingAgent || activeAgent)!.id, name: (inspectingAgent || activeAgent)!.name } : null);
+    if (!target) return;
+    setSavingEnv(true);
+    setEnvSaveError(null);
+    try {
+      const { testRunId, configData, testError } = await saveEnvAndStartTesting({
+        agentId: target.id,
+        agentName: target.name,
+        values,
+        meta,
+      });
+
+      setAgents((prev) =>
+        prev.map((a) =>
+          a.id === target.id
+            ? { ...a, status: configData.status || 'READY', missingVariables: [], environment: configData.environment }
+            : a
+        )
+      );
+      if (inspectingAgent && inspectingAgent.id === target.id) {
+        setInspectingAgent({
+          ...inspectingAgent,
+          status: configData.status || 'READY',
+          missingVariables: [],
+        });
+      }
+      window.dispatchEvent(new CustomEvent('sss_agents_changed', { detail: { agentId: target.id } }));
+
+      if (testError) {
+        setEnvSaveError(`Environment saved to database, but test run could not start: ${testError}`);
+        return;
+      }
+
       setEnvModalOpen(false);
-      window.dispatchEvent(new CustomEvent('sss_agents_changed', { detail: { agentId: currentAgent.id } }));
+      setEnvTargetAgent(null);
+
+      if (testRunId && onSelectRun) {
+        onSelectRun(testRunId);
+      } else {
+        onNavigate('runs');
+      }
     } catch (err: any) {
       setEnvSaveError(err.message || 'Failed to save environment variables');
     } finally {
@@ -314,84 +367,30 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
   };
 
   const renderEnvModal = () => {
-    const currentAgent = inspectingAgent || activeAgent;
-    if (!envModalOpen || !currentAgent) return null;
+    const target = envTargetAgent || (inspectingAgent || activeAgent ? { id: (inspectingAgent || activeAgent)!.id, name: (inspectingAgent || activeAgent)!.name } : null);
+    if (!envModalOpen || !target) return null;
     return (
-      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
-        <div className="bg-[#0C111C] border border-[#202B40] rounded-xl max-w-lg w-full p-5 space-y-4 shadow-2xl">
-          <div className="flex items-center justify-between border-b border-[#202B40] pb-3">
-            <div className="flex items-center gap-2 text-[#F5F7FF]">
-              <Lock className="w-4 h-4 text-[#FBBF24]" />
-              <h3 className="font-semibold text-sm">Configure Environment Variables</h3>
-            </div>
-            <button
-              onClick={() => setEnvModalOpen(false)}
-              className="text-[#94A3B8] hover:text-[#F5F7FF]"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-
-          <p className="text-xs text-[#94A3B8]">
-            Supply runtime variables for <strong className="text-[#F5F7FF]">{currentAgent.name}</strong> to execute in sandbox.
-          </p>
-
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 overflow-y-auto">
+        <div className="max-w-2xl w-full my-8 space-y-3">
           {envSaveError && (
-            <div className="p-2.5 rounded bg-[#FB4D6A]/10 border border-[#FB4D6A]/30 text-xs text-[#FB4D6A]">
-              {envSaveError}
+            <div className="p-3 rounded-xl bg-[#FB4D6A]/10 border border-[#FB4D6A]/30 text-xs text-[#FB4D6A] flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 flex-shrink-0" />
+              <span>{envSaveError}</span>
             </div>
           )}
-
-          <div className="max-h-64 overflow-y-auto space-y-3 pr-1">
-            {Object.keys(envInputs).length === 0 ? (
-              <p className="text-xs text-[#94A3B8] py-4 text-center">
-                Loading or no specific variables detected. Click Auto-fill to initialize sandbox mocks.
-              </p>
-            ) : (
-              Object.keys(envInputs).map((varName) => (
-                <div key={varName} className="space-y-1">
-                  <label className="text-xs font-mono text-[#F5F7FF] flex items-center justify-between">
-                    <span>{varName}</span>
-                    <span className="text-[10px] text-[#FBBF24]">Required</span>
-                  </label>
-                  <input
-                    type="text"
-                    placeholder={`Enter ${varName}...`}
-                    value={envInputs[varName] || ''}
-                    onChange={(e) => setEnvInputs({ ...envInputs, [varName]: e.target.value })}
-                    className="w-full bg-[#070A12] border border-[#202B40] rounded px-3 py-1.5 text-xs text-[#F5F7FF] font-mono focus:outline-none focus:border-[#00D4FF]/50"
-                  />
-                </div>
-              ))
-            )}
-          </div>
-
-          <div className="flex items-center justify-between pt-3 border-t border-[#202B40]">
-            <button
-              type="button"
-              onClick={handleAutofillMock}
-              className="px-2.5 py-1.5 rounded text-[11px] text-[#38BDF8] bg-[#38BDF8]/10 hover:bg-[#38BDF8]/20 border border-[#38BDF8]/30 transition-colors"
-            >
-              ⚡ Auto-fill Sandbox Mocks
-            </button>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setEnvModalOpen(false)}
-                className="px-3.5 py-1.5 rounded-lg text-xs text-[#94A3B8] hover:text-[#F5F7FF]"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleSaveEnvironment}
-                disabled={savingEnv}
-                className="px-4 py-1.5 rounded-lg text-xs font-semibold bg-[#00D4FF] hover:bg-[#00D4FF]/90 text-[#070A12] disabled:opacity-50"
-              >
-                {savingEnv ? 'Saving...' : 'Save Configuration'}
-              </button>
-            </div>
-          </div>
+          <DynamicConfigurationForm
+            key={target.id}
+            schema={envSchema}
+            projectName={target.name}
+            savedEnvironment={envSavedValues}
+            onSaveOnly={handleSaveEnvironmentOnly}
+            onSubmit={handleSaveEnvironmentAndTest}
+            onCancel={() => {
+              setEnvModalOpen(false);
+              setEnvTargetAgent(null);
+            }}
+            isSubmitting={savingEnv}
+          />
         </div>
       </div>
     );
@@ -582,7 +581,9 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
           )}
         </div>
 
-        {/* Environment Modal in Detail Mode */}
+        {/* Isolated Test DB & Synthetic Auth Config in Detail Mode */}
+        <IsolatedTestDbPanel agentId={inspectingAgent.id} />
+        <TestAuthConfigPanel agentId={inspectingAgent.id} />
         {renderEnvModal()}
       </div>
     );
@@ -608,6 +609,9 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
           <span>+ Onboard Agent</span>
         </button>
       </div>
+
+      {/* Safe Duplicate Detection & Merge/Archive Panel (only shown when duplicates exist) */}
+      <DuplicateAgentsPanel onChanged={() => { fetchAgents(); fetchScenarios(); fetchRuns(); }} />
 
       {/* Agents List / Empty State */}
       {agents.length === 0 && !loading ? (

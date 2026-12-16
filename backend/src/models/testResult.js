@@ -8,6 +8,8 @@ export class TestResult {
     id,
     testRunId,
     scenarioId,
+    displayId = null,
+    sequenceNumber = null,
     scenarioTitle = '',
     category = 'normal',
     status = 'PENDING', // 'PASSED' | 'FAILED' | 'ERROR' | 'INFRA_ERROR' | 'SANDBOX_UNAVAILABLE' | 'TIMEOUT' | 'CANCELLED'
@@ -36,11 +38,34 @@ export class TestResult {
     failureAnalysis = null,
     violations = [],
     sandboxMetadata = {},
+    dbVerification = null,
+    apiVerification = null,
+    repositoryDomain = '',
+    targetFeature = '',
+    sourceReference = null,
+    source = 'AI Generated',
+    customTestId = null,
+    priority = 'Medium',
+    actualOutput = '',
     executedAt = new Date().toISOString(),
+    generationBatchId = null,
+    scenarioVersion = 1,
+    compilerVersion = null,
+    executionEngineVersion = '2.0.0',
+    readinessResult = null,
+    authenticationIntent = null,
+    actualRole = null,
+    prerequisiteResults = null,
+    resolvedBindings = null,
+    targetHttpEvidence = null,
+    assertionResults = [],
+    httpStatus = null,
   }) {
     this.id = id || `RES-${Date.now().toString(36)}-${Math.random().toString(36).substring(2, 6)}`;
     this.testRunId = testRunId;
     this.scenarioId = scenarioId;
+    this.displayId = displayId || scenarioId;
+    this.sequenceNumber = sequenceNumber ?? null;
     this.scenarioTitle = scenarioTitle;
     this.category = category;
     this.status = status;
@@ -69,7 +94,28 @@ export class TestResult {
     this.failureAnalysis = failureAnalysis;
     this.violations = violations;
     this.sandboxMetadata = sandboxMetadata;
+    this.dbVerification = dbVerification;
+    this.apiVerification = apiVerification;
+    this.repositoryDomain = repositoryDomain;
+    this.targetFeature = targetFeature;
+    this.sourceReference = sourceReference;
+    this.source = source || 'AI Generated';
+    this.customTestId = customTestId || null;
+    this.priority = priority || 'Medium';
+    this.actualOutput = actualOutput || actualResponse || stdout || '';
     this.executedAt = executedAt;
+    this.generationBatchId = generationBatchId;
+    this.scenarioVersion = scenarioVersion;
+    this.compilerVersion = compilerVersion;
+    this.executionEngineVersion = executionEngineVersion;
+    this.readinessResult = readinessResult;
+    this.authenticationIntent = authenticationIntent;
+    this.actualRole = actualRole;
+    this.prerequisiteResults = prerequisiteResults;
+    this.resolvedBindings = resolvedBindings;
+    this.targetHttpEvidence = targetHttpEvidence;
+    this.assertionResults = Array.isArray(assertionResults) ? assertionResults : [];
+    this.httpStatus = httpStatus ?? targetHttpEvidence?.httpStatus ?? null;
   }
 
   toJSON() {
@@ -77,6 +123,8 @@ export class TestResult {
       id: this.id,
       testRunId: this.testRunId,
       scenarioId: this.scenarioId,
+      displayId: this.displayId,
+      sequenceNumber: this.sequenceNumber,
       scenarioTitle: this.scenarioTitle,
       category: this.category,
       status: this.status,
@@ -100,11 +148,32 @@ export class TestResult {
       expectedBehavior: this.expectedBehavior,
       actualResponse: this.actualResponse,
       actualBehavior: this.actualBehavior,
+      actualOutput: this.actualOutput,
+      repositoryDomain: this.repositoryDomain,
+      targetFeature: this.targetFeature,
+      sourceReference: this.sourceReference,
+      source: this.source,
+      customTestId: this.customTestId,
+      priority: this.priority,
       steps: this.steps,
       logs: this.logs,
       failureAnalysis: this.failureAnalysis,
       violations: this.violations,
       sandboxMetadata: this.sandboxMetadata,
+      dbVerification: this.dbVerification,
+      apiVerification: this.apiVerification,
+      generationBatchId: this.generationBatchId,
+      scenarioVersion: this.scenarioVersion,
+      compilerVersion: this.compilerVersion,
+      executionEngineVersion: this.executionEngineVersion,
+      readinessResult: this.readinessResult,
+      authenticationIntent: this.authenticationIntent,
+      actualRole: this.actualRole,
+      prerequisiteResults: this.prerequisiteResults,
+      resolvedBindings: this.resolvedBindings,
+      targetHttpEvidence: this.targetHttpEvidence,
+      assertionResults: this.assertionResults,
+      httpStatus: this.httpStatus,
       executedAt: this.executedAt,
     };
   }
